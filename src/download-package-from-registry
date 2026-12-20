@@ -15,7 +15,7 @@ bpm::downloadPackageFromRegistry() {
 
     # Download INI from website
     log::debug "Loading package information from registry: $2"
-    iniData=$(bpm::getUrl "https://rawgit.com/bpm-rocks/registry/master/packages/$2.ini" || :)
+    iniData=$(bpm::getUrl "https://raw.githubusercontent.com/bpm-rocks/registry/master/packages/$2.ini" || :)
 
     if [[ -z "$iniData" ]]; then
         log::error "Unable to download package information from registry. Package not found."

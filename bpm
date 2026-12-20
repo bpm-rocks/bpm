@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Bash Package Manager (BPM)
-BPM_VERSION="1.1.7"
+BPM_VERSION="1.1.8"
 BPM_BUILD_DATE="2018-08-27T17:50:04+00:00"
 BPM_GLOBAL_PATH=/usr/lib/bpm-modules
 
@@ -4748,7 +4748,7 @@ bpm::downloadPackageFromRegistry() {
 
     # Download INI from website
     log::debug "Loading package information from registry: $2"
-    iniData=$(bpm::getUrl "https://rawgit.com/bpm-rocks/registry/master/packages/$2.ini" || :)
+    iniData=$(bpm::getUrl "https://raw.githubusercontent.com/bpm-rocks/registry/master/packages/$2.ini" || :)
 
     if [[ -z "$iniData" ]]; then
         log::error "Unable to download package information from registry. Package not found."
