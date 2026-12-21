@@ -12,37 +12,37 @@
 #     source: https://github.com/bpm-rocks/semver/archive/refs/tags/1.0.0.tar.gz
 #     sha256: e17bd59680e9e327e3688dfbef04109da199f6cbe2f06ad097f37f4d5d3f171e
 #
-#   is 1.1.0
-#     source: https://github.com/bpm-rocks/is/archive/master.tar.gz
-#     sha256: a9e99dd41e3558e16410a50a4992afb75d436d814b57452532d59e6987b8e5c0
+#   is 2.0.0
+#     source: https://github.com/bpm-rocks/is/archive/refs/tags/2.0.0.tar.gz
+#     sha256: f4928e0694ca5f8943cbcb8068943d778d61e6673e561a136f34b01c6f43dd6e
 #
-#   assign 1.2.0
-#     source: https://github.com/bpm-rocks/assign/archive/master.tar.gz
-#     sha256: efe28038c008fceb03b21d7862b1bb57412d80caffc7df1dc773e0405a8c666f
+#   assign 2.0.0
+#     source: https://github.com/bpm-rocks/assign/archive/refs/tags/2.0.0.tar.gz
+#     sha256: db5b0a09f4450b266c2bd348e6e051c63c5d763e8510d3295edea938bf90fdcd
 #
-#   strict 1.0.2
-#     source: https://github.com/bpm-rocks/strict/archive/master.tar.gz
-#     sha256: cf526c58267787e25ea8d70cca808694b6ff808ad863b1817b8acf2b4bce2ccf
+#   strict 2.0.0
+#     source: https://github.com/bpm-rocks/strict/archive/refs/tags/2.0.0.tar.gz
+#     sha256: cf31678a7e5f89c1dfb1e7cedb5af9174966318ed16e047f1efc0afab6a8e40a
 #
-#   array 1.1.1
-#     source: https://github.com/bpm-rocks/array/archive/master.tar.gz
-#     sha256: 042e839cb46aa9c72b32df16a39e414678f05f735c908873de386a6a56e4d8d2
+#   array 2.0.0
+#     source: https://github.com/bpm-rocks/array/archive/refs/tags/2.0.0.tar.gz
+#     sha256: 0a1307ace3c2365a4773ec7f44d26913916f7f071f6d51cd87c75f2ea05d01a1
 #
-#   string 1.2.5
-#     source: https://github.com/bpm-rocks/string/archive/master.tar.gz
-#     sha256: e047bb332f090e4324d724dcd38e5ea38f1366e7bf12589a3f210f10acaeb1d9
+#   string 2.0.0
+#     source: https://github.com/bpm-rocks/string/archive/refs/tags/2.0.0.tar.gz
+#     sha256: 550bdba3709f3719aa8c42f9bb28c858759a6198a4b64336e488a7b844281b39
 #
-#   ini 1.2.1
-#     source: https://github.com/bpm-rocks/ini/archive/master.tar.gz
-#     sha256: 0b87c428ec184c78416105c2f177629cbd5bd9e02f85eedd8a56736a62b8fef5
+#   ini 2.0.0
+#     source: https://github.com/bpm-rocks/ini/archive/refs/tags/2.0.0.tar.gz
+#     sha256: 57e74a9909cf42e4e01e9d422a6624ff2b0f6654cf33461b51282a665f6a69b0
 #
-#   log 1.0.1
-#     source: https://github.com/bpm-rocks/log/archive/master.tar.gz
-#     sha256: 53b277f9f16a6961bec75bcd5edde0967262fdad6d4243d0369bec10222c76fa
+#   log 2.0.0
+#     source: https://github.com/bpm-rocks/log/archive/refs/tags/2.0.0.tar.gz
+#     sha256: 6518acff43418c1c443fee72367a749a30789be980ef8abc0113cf972e64da32
 #
-#   path 1.0.1
-#     source: https://github.com/bpm-rocks/path/archive/master.tar.gz
-#     sha256: b421f6b0d440ba1c9863585348c4ed345dd8112f474439d1db7284f9776f2a49
+#   path 2.0.0
+#     source: https://github.com/bpm-rocks/path/archive/refs/tags/2.0.0.tar.gz
+#     sha256: b07135edbfe1effbd7092f8304926acc2bb6f2ee40a97a03ed9cd88c7c9df229
 
 # Bash Package Manager (BPM)
 
@@ -52,7 +52,7 @@ if [[ -n "${BPM_LOADED-}" ]] && sourced::isSourced 2> /dev/null; then
     return 0
 fi
 
-BPM_VERSION="2.0.0"
+BPM_VERSION="2.0.1"
 BPM_BUILD_DATE=""
 BPM_GLOBAL_PATH=/usr/lib/bpm-modules
 
@@ -838,7 +838,7 @@ sourced::isSourced && return
 
 # The other libraries in bpm.ini, which the rest of bpm needs.
 
-# --- bpm bundle: is 1.1.0, libis ---
+# --- bpm bundle: is 2.0.0, libis ---
 #!/usr/bin/env bash
 
 # Internal. Determine if the argument is a plain variable name: a letter or
@@ -986,7 +986,7 @@ is::set() {
     [[ "${!1-a}" == "${!1-b}" ]]
 }
 
-# --- bpm bundle: assign 1.2.0, libassign ---
+# --- bpm bundle: assign 2.0.0, libassign ---
 #!/usr/bin/env bash
 
 # Variable Names
@@ -1002,8 +1002,8 @@ is::set() {
 #   assign::value tmp "hello"
 #   arr[1]=$tmp
 
-# bpm is found on PATH at runtime, so ShellCheck can not follow it.
-# shellcheck disable=SC1091
+# This library needs "is" (is::array), listed in bpm.ini. bpm::include and
+# bpm bundle load it first.
 
 # Send an array as a variable up to caller of a function. It is best used
 # with some odd syntax as shown in the example, which preserves empty arrays.
@@ -1194,11 +1194,11 @@ assign::value() {
 
 # --- bpm bundle: end of bundled libraries ---
 
-# --- bpm bundle: strict 1.0.2, libstrict ---
+# --- bpm bundle: strict 2.0.0, libstrict ---
 #!/usr/bin/env bash
 
-# bpm is found on PATH at runtime, so ShellCheck can not follow it.
-# shellcheck disable=SC1091
+# This library needs "assign" (assign::value), listed in bpm.ini.
+# bpm::include and bpm bundle load it first.
 
 # Check if errors are ignored. Be careful, calling this function inside of
 # a conditional will completely change the answer.
@@ -1460,11 +1460,11 @@ strict::run() {
     local "$dest" && assign::value "$dest" "$result"
 }
 
-# --- bpm bundle: array 1.1.1, libarray ---
+# --- bpm bundle: array 2.0.0, libarray ---
 #!/usr/bin/env bash
-
-# bpm is found on PATH at runtime, so ShellCheck can not follow it.
-# shellcheck disable=SC1091
+# Array functions. This file only defines functions; it needs the assign and
+# strict libraries, which are listed in bpm.ini. `bpm::include array` and
+# `bpm bundle` load them (and is) first.
 
 
 # Determines if a value is in an array.
@@ -1660,11 +1660,11 @@ array::join() {
     local "$target" && assign::value "$target" "$result"
 }
 
-# --- bpm bundle: string 1.2.5, libstring ---
+# --- bpm bundle: string 2.0.0, libstring ---
 #!/usr/bin/env bash
-
-# bpm is found on PATH at runtime, so ShellCheck can not follow it.
-# shellcheck disable=SC1091
+# String manipulation functions. This file only defines functions; it needs the
+# assign library, which is listed in bpm.ini. `bpm::include string` and
+# `bpm bundle` load assign (and is) first.
 
 
 # Convert a string into a safely quoted string that's safe to pass around as an
@@ -1688,7 +1688,7 @@ string::escape() {
 
     target="$1"
     shift
-    printf -v escaped " %q" "$@" || return $?
+    printf -v escaped " %q" "$@" || return
 
     local "$target" && assign::value "$target" "${escaped:1}"
 }
@@ -4683,11 +4683,11 @@ string::trimStrings() {
 
 
 
-# --- bpm bundle: ini 1.2.1, libini ---
+# --- bpm bundle: ini 2.0.0, libini ---
 #!/usr/bin/env bash
-
-# bpm is found on PATH at runtime, so ShellCheck can not follow it.
-# shellcheck disable=SC1091
+#
+# Read INI files into memory. Needs array, assign, is and string; bpm loads
+# them first (see bpm.ini).
 
 
 # Retrieves a list of sections, list of keys, or a key's value.
@@ -5122,11 +5122,12 @@ ini::toString() {
 
 # --- bpm bundle: end of bundled libraries ---
 
-# --- bpm bundle: log 1.0.1, liblog ---
+# --- bpm bundle: log 2.0.0, liblog ---
 #!/usr/bin/env bash
+# Logging functions. This file only defines functions; it needs the array and
+# string libraries, which are listed in bpm.ini. `bpm::include log` and
+# `bpm bundle` load them (and is, assign and strict) first.
 
-# bpm is found on PATH at runtime, so ShellCheck can not follow it.
-# shellcheck disable=SC1091
 # The logging functions run in subshells on purpose and "output" is local to
 # each of them, so ShellCheck's warnings about subshell changes being lost are
 # false positives.
@@ -5427,11 +5428,11 @@ log::warn() {
 
 # --- bpm bundle: end of bundled libraries ---
 
-# --- bpm bundle: path 1.0.1, libpath ---
+# --- bpm bundle: path 2.0.0, libpath ---
 #!/usr/bin/env bash
-
-# bpm is found on PATH at runtime, so ShellCheck can not follow it.
-# shellcheck disable=SC1091
+# Path functions. This file only defines functions; it needs the assign and
+# log libraries, which are listed in bpm.ini. `bpm::include path` and
+# `bpm bundle` load them (and their dependencies) first.
 
 
 # Resolves a directory. If you are given a relative path, this turns it into
@@ -7221,6 +7222,8 @@ EOF_HELP
 # * Installs into a local user's directory
 #     * `$libDir` is `~/.bpm`
 #     * `$binDir` is `~/.bpm/.bin`
+#     * A line on stdout says where the package went, because nothing on
+#       the command line asked for that folder.
 #
 # See `bpm::installPackage()` for more details.
 #
@@ -7230,9 +7233,10 @@ EOF_HELP
 # when the last package fails to install. The other packages are still
 # installed when one fails.
 bpm::install() {
-    local binDir iniFile iniPrefix libDir package result versionVar
+    local binDir iniFile iniPrefix libDir package result userInstall versionVar
 
     BPM_INSTALL_LIST=()
+    userInstall=false
 
     if [[ "$#" -eq 0 ]]; then
         if ! bpm::findParentIni iniFile; then
@@ -7256,12 +7260,14 @@ bpm::install() {
         else
             libDir=~/.bpm
             binDir=~/.bpm/.bin
+            userInstall=true
         fi
 
         if [[ "$1" == "-g" || "$1" == "--global" ]]; then
             log::debug "Installing to a global location"
             libDir=/usr/lib/bpm
             binDir=/usr/bin
+            userInstall=false
             shift
         fi
 
@@ -7299,6 +7305,10 @@ bpm::install() {
         done
     else
         log::debug "No packages to install."
+    fi
+
+    if $userInstall && [[ "$result" -eq 0 ]]; then
+        echo "No bpm.ini in this folder or its parents, so the package went to $libDir (programs in $binDir)."
     fi
 
     return "$result"

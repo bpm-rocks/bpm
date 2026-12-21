@@ -19,7 +19,7 @@ Building
     util/build --check     # Fails if ./bpm is not up to date, like CI
     PATH="$PWD:$PATH" bpm run test
 
-`util/build --update` installs the latest version of each library first, then builds. Install the libraries with `bpm` 1.2.0 or newer: it records the URL and checksum of each archive, and the header of `bpm` lists them. CI installs from `https://github.com/bpm-rocks/NAME/archive/master.tar.gz`, which is also what the registry uses, so the header is the same either way. `semver` and `sourced` are installed from their release tags, as `bpm.ini` says.
+`util/build --update` installs the latest version of each library first, then builds. Install the libraries with `bpm` 2.0.0 or newer: it picks the highest release in each range of `bpm.ini` from the registry and records the archive's URL and checksum, which the header of `bpm` lists. CI installs the same way, so the header matches as long as no newer release in those ranges was added to the registry; when one is, rebuild with `util/build --update`.
 
 The build has no date in it, so the same source always gives the same `bpm`. To record a date, set `SOURCE_DATE_EPOCH` to a time in seconds since 1970, for example `SOURCE_DATE_EPOCH=$(date +%s) util/build`; `util/build --check` then needs the same value.
 

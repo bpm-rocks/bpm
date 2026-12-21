@@ -24,9 +24,11 @@ trap 'rm -rf "$buildTemp"' EXIT
 cat lib/* > "$buildTemp/bpm" || exit 1
 PATH="$buildTemp:$PATH"
 
-# Used by bpm::include from lib/include-from.
+# Used by bpm::include from lib/include-from. Libraries made for bpm 2 say
+# which versions of bpm they work with, so it needs the version being built.
 # shellcheck disable=SC2034
 BPM_GLOBAL_PATH=/usr/lib/bpm-modules
+BPM_VERSION="$(grep ^version= bpm.ini | cut -d= -f2)"
 
 for F in lib/* src/*; do
     # shellcheck disable=SC1090
@@ -34,8 +36,10 @@ for F in lib/* src/*; do
 done
 
 # bpm bundle needs these libraries itself. They load from the bpm-modules
-# folder of this project, each after its dependencies.
-for lib in array ini log path semver sourced string; do
+# folder of this project, each after its dependencies. sourced and semver
+# come first: the loader needs semver to check the "bpm=" range of the
+# others.
+for lib in sourced semver array ini log path string; do
     if ! bpm::include "$lib" 2> /dev/null; then
         echo "The library $lib is not installed in bpm-modules/." >&2
         echo "Install the libraries first, for example with: ./bpm install" >&2
@@ -43,7 +47,6 @@ for lib in array ini log path semver sourced string; do
     fi
 done
 
-BPM_VERSION="$(grep ^version= bpm.ini | cut -d= -f2)"
 buildDeps=()
 bpm::bundleDependencies buildDeps bpm.ini || exit 1
 buildDate=""

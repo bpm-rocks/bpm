@@ -71,8 +71,30 @@ unittest::case::install-without-ini-or-package() {
 }
 
 unittest::case::install-one-package-into-home() {
+    local output
+
+    output=$(bpm::install sample) || return 1
+    [[ "$output" == "No bpm.ini in this folder or its parents, so the package went to $HOME/.bpm (programs in $HOME/.bpm/.bin)." ]] || return 1
+
+    # The stub ran in the subshell, so install again to check what it got.
     bpm::install sample > /dev/null || return 1
     [[ "${INSTALLED[*]}" == "$HOME/.bpm|$HOME/.bpm/.bin|sample|*" ]]
+}
+
+unittest::case::install-into-home-failure-does-not-say-where() {
+    local output
+
+    output=$(bpm::install fail-me 2> /dev/null) && return 1
+    [[ -z "$output" ]]
+}
+
+unittest::case::install-global-does-not-say-where() {
+    local output
+
+    output=$(bpm::install --global sample) || return 1
+    [[ -z "$output" ]] || return 1
+    bpm::install --global sample > /dev/null || return 1
+    [[ "${INSTALLED[*]}" == "/usr/lib/bpm|/usr/bin|sample|*" ]]
 }
 
 unittest::case::install-one-package-with-version() {
@@ -81,7 +103,11 @@ unittest::case::install-one-package-with-version() {
 }
 
 unittest::case::install-one-package-into-project() {
+    local output
+
     bpmTest::write bpm.ini "[dependencies]"
+    output=$(bpm::install sample) || return 1
+    [[ -z "$output" ]] || return 1
     bpm::install sample > /dev/null || return 1
     [[ "${INSTALLED[*]}" == "$TEST_TMP/bpm-modules|$TEST_TMP/bpm-modules/.bin|sample|*" ]]
 }

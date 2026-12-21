@@ -42,7 +42,7 @@ Commands
 `bpm install [-g | --global] [PACKAGE [VERSION]]`
 -------------------------------------------------
 
-Without `PACKAGE`, installs the `[dependencies]` and `[devDependencies]` of the `bpm.ini` in the current folder or the closest parent, into `bpm-modules/` next to it. With `PACKAGE`, installs that package there, or into `~/.bpm/` when there is no `bpm.ini`, or into `/usr/lib/bpm/` with `--global`. Each package's own `[dependencies]` are installed too.
+Without `PACKAGE`, installs the `[dependencies]` and `[devDependencies]` of the `bpm.ini` in the current folder or the closest parent, into `bpm-modules/` next to it. With `PACKAGE`, installs that package there, or into `~/.bpm/` when there is no `bpm.ini` (bpm prints a line saying so), or into `/usr/lib/bpm/` with `--global`. Each package's own `[dependencies]` are installed too.
 
 `VERSION`, and the values in `[dependencies]`, say where to get a package:
 
@@ -143,11 +143,16 @@ Ranges work like npm's; see [semver] for all of the rules.
 The [registry] lists each package in `packages/NAME.ini`. bpm installs the highest version in the range from its `[versions]` section:
 
     [is]
-    downloadUrl=https://github.com/bpm-rocks/is/archive/master.tar.gz
+    type=library
+    description=Functions to determine properties of variables and functions.
+    license=MIT
+    projectUrl=https://github.com/bpm-rocks/is
+    downloadUrl=https://github.com/bpm-rocks/is/archive/refs/tags/1.1.0.tar.gz
 
     [versions]
     1.0.1=https://github.com/bpm-rocks/is/archive/refs/tags/1.0.1.tar.gz
     1.1.0=https://github.com/bpm-rocks/is/archive/refs/tags/1.1.0.tar.gz
+    2.0.0=https://github.com/bpm-rocks/is/archive/refs/tags/2.0.0.tar.gz
 
 Without `[versions]`, bpm installs `downloadUrl` for any range, and warns when the range is not `*`. As in npm, prereleases (`2.0.0-rc.1`) only match ranges that name a prerelease of the same version. The version that was picked is recorded in the package's `.bpm-source` file. Set `BPM_REGISTRY_URL` to use another registry, such as a `file://` folder for tests.
 

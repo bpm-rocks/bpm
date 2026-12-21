@@ -19,6 +19,8 @@
 # * Installs into a local user's directory
 #     * `$libDir` is `~/.bpm`
 #     * `$binDir` is `~/.bpm/.bin`
+#     * A line on stdout says where the package went, because nothing on
+#       the command line asked for that folder.
 #
 # See `bpm::installPackage()` for more details.
 #
@@ -28,9 +30,10 @@
 # when the last package fails to install. The other packages are still
 # installed when one fails.
 bpm::install() {
-    local binDir iniFile iniPrefix libDir package result versionVar
+    local binDir iniFile iniPrefix libDir package result userInstall versionVar
 
     BPM_INSTALL_LIST=()
+    userInstall=false
 
     if [[ "$#" -eq 0 ]]; then
         if ! bpm::findParentIni iniFile; then
@@ -54,12 +57,14 @@ bpm::install() {
         else
             libDir=~/.bpm
             binDir=~/.bpm/.bin
+            userInstall=true
         fi
 
         if [[ "$1" == "-g" || "$1" == "--global" ]]; then
             log::debug "Installing to a global location"
             libDir=/usr/lib/bpm
             binDir=/usr/bin
+            userInstall=false
             shift
         fi
 
@@ -97,6 +102,10 @@ bpm::install() {
         done
     else
         log::debug "No packages to install."
+    fi
+
+    if $userInstall && [[ "$result" -eq 0 ]]; then
+        echo "No bpm.ini in this folder or its parents, so the package went to $libDir (programs in $binDir)."
     fi
 
     return "$result"
