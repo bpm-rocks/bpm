@@ -8,6 +8,7 @@ bpm::include unittest
 unittest::run
 
 unittest::setup() {
+    PROJECT_DIR=$(cd ../.. && pwd)
     . ../setup ../..
     export BPM_GITHUB_URL="file://$PWD/gh"
     REFS=""
@@ -399,8 +400,16 @@ unittest::case::real-git-repository() {
 
     # Uses git itself when it is installed, with a repository in a folder.
     hash git &> /dev/null || return 0
-    unset -f bpm::gitLsRemote
-    . ../../src/git-ls-remote
+    # The real bpm::gitLsRemote, renamed, and a wrapper that remembers the
+    # URL like the stub does.
+    . "$PROJECT_DIR/src/git-ls-remote"
+    eval "$(declare -f bpm::gitLsRemote | sed '1s/bpm::gitLsRemote/realGitLsRemote/')"
+
+    bpm::gitLsRemote() {
+        echo "$1" > "$TEST_TMP/ls-remote-url"
+        realGitLsRemote "$1"
+    }
+
     mkdir -p gh/fidian
     (
         cd gh/fidian || exit 1
