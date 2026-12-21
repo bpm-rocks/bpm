@@ -619,6 +619,164 @@ unittest::case::command-dash-dash() {
     bpm bundle -- -script > /dev/null
 }
 
+# The project's own library.
+
+# Makes a project named "own" with the library libown, which needs a, which
+# needs b. The script "bin/tool" includes the project's own library.
+#
+# $1 - Extra lines for [package]. Optional, defaults to "include=libown".
+makeOwnProject() {
+    bpmTest::write bpm.ini "[package]
+name=own
+version=1.2.3
+${1-include=libown}
+
+[dependencies]
+a=*"
+    bpmTest::write libown $'own::hi() {\n    echo "own says hi"\n}\nLOADED="${LOADED-}own(project) "'
+    makeModule a "b=*"
+    makeModule b
+    bpmTest::write bin/tool $'#!/usr/bin/env bash\n. bpm\necho "before: ${LOADED-}"\nbpm::include own\necho "loaded: $LOADED"\nown::hi'
+}
+
+unittest::case::own-library-after-dependencies() {
+    local output
+
+    makeOwnProject
+    output=$(bpm bundle bin/tool) || return 1
+
+    # The project's library goes where its line was, after the libraries it
+    # needs.
+    [[ "$output" == *$'#   own 1.2.3\n#     source: this project\n\n'* ]] || return 1
+    [[ "$output" == *"# --- bpm bundle: own 1.2.3, libown ---"* ]] || return 1
+    output=$(env -i PATH=/usr/bin:/bin "$BASH" -c "$output") || return 1
+    [[ "$output" == $'before: \nloaded: b a own(project) \nown says hi' ]]
+}
+
+unittest::case::own-library-only-with-include-line() {
+    local output
+
+    makeOwnProject
+    bpmTest::write bin/tool $'. bpm\necho "loaded: $LOADED"'
+    output=$(bpm bundle bin/tool) || return 1
+    [[ "$output" != *"this project"* ]] || return 1
+    output=$(env -i PATH=/usr/bin:/bin "$BASH" -c "$output") || return 1
+    [[ "$output" == "loaded: b a " ]]
+}
+
+unittest::case::own-library-dependencies-at-line() {
+    local output
+
+    # A dependency included first is not bundled again.
+    makeOwnProject
+    bpmTest::write bin/tool $'bpm::include a\necho "first: $LOADED"\nbpm::include own\necho "then: $LOADED"'
+    output=$(bpm bundle bin/tool) || return 1
+    output=$(env -i PATH=/usr/bin:/bin "$BASH" -c "$output") || return 1
+    [[ "$output" == $'first: b a \nthen: b a own(project) ' ]]
+}
+
+unittest::case::own-library-is-checked() {
+    local output
+
+    makeOwnProject
+    echo 'echo "loading"' >> libown
+    output=$(bpm bundle bin/tool 2>&1) && return 1
+    [[ "$output" == *"libown:5: own: only definitions are allowed"* ]]
+}
+
+unittest::case::own-library-wins-over-installed-package() {
+    local output
+
+    # A package with the same name in bpm-modules, for example from
+    # [devDependencies], is not used by a script in the project.
+    makeOwnProject
+    makeModule own
+    output=$(bpm bundle bin/tool) || return 1
+    [[ "$output" == *"source: this project"* ]] || return 1
+    output=$(env -i PATH=/usr/bin:/bin "$BASH" -c "$output") || return 1
+    [[ "$output" == *"loaded: b a own(project) "* ]]
+}
+
+unittest::case::own-library-script-in-bpm-modules() {
+    local output
+
+    # A script in bpm-modules belongs to an installed package, so "own" is
+    # the installed package. Here the project depends on it.
+    makeOwnProject
+    sed -i.bak 's/^a=\*$/a=*\nown=*/' bpm.ini
+    makeModule own
+    bpmTest::write bpm-modules/tools/tool $'. bpm\nbpm::include own\necho "loaded: $LOADED"'
+    output=$(bpm bundle bpm-modules/tools/tool) || return 1
+    [[ "$output" != *"this project"* ]] || return 1
+    output=$(env -i PATH=/usr/bin:/bin "$BASH" -c "$output") || return 1
+    [[ "$output" == "loaded: b a own " ]]
+}
+
+unittest::case::own-library-script-in-other-project() {
+    local output
+
+    # Another project that depends on "own" gets the installed package.
+    makeOwnProject
+    mkdir other
+    bpmTest::write other/bpm.ini $'[package]\nname=other\ninclude=libother\n\n[dependencies]\nown=*'
+    cp -R bpm-modules other/
+    makeModule own
+    mv bpm-modules/own other/bpm-modules/
+    bpmTest::write other/tool $'. bpm\nbpm::include own\necho "loaded: $LOADED"'
+    output=$(bpm bundle other/tool) || return 1
+    [[ "$output" != *"this project"* ]] || return 1
+    output=$(env -i PATH=/usr/bin:/bin "$BASH" -c "$output") || return 1
+    [[ "$output" == "loaded: own " ]]
+}
+
+unittest::case::own-library-needs-include() {
+    local output
+
+    makeOwnProject " "
+    output=$(bpm bundle bin/tool 2>&1) && return 1
+    [[ "$output" == *"The script includes own, which is not bundled"*"name=own and include=FILE"* ]]
+}
+
+unittest::case::own-library-cycle() {
+    local output
+
+    # The project can not depend on a package with its own name.
+    makeOwnProject
+    sed -i.bak 's/^a=\*$/own=*/' bpm.ini
+    makeModule own
+    output=$(bpm bundle bin/tool 2>&1) && return 1
+    [[ "$output" == *"Dependency cycle: own -> own"* ]]
+}
+
+unittest::case::own-library-from-stdin() {
+    local output
+
+    makeOwnProject
+    cd bin || return 1
+    output=$(bpm bundle - < tool) || return 1
+    output=$(env -i PATH=/usr/bin:/bin "$BASH" -c "$output") || return 1
+    [[ "$output" == *"loaded: b a own(project) "* ]]
+}
+
+unittest::case::own-library-check-is-stable() {
+    local output
+
+    makeOwnProject
+    bpm bundle -o out bin/tool || return 1
+    bpm bundle --check -o out bin/tool || return 1
+
+    # No paths, dates or checksums of the project: a copy elsewhere gives
+    # the same bytes.
+    mkdir "$TEST_TMP/copy"
+    cp -R . "$TEST_TMP/copy/project"
+    (cd "$TEST_TMP/copy/project" && bpm bundle --check -o out bin/tool) || return 1
+
+    # A change to the library is a change to the bundle.
+    echo 'own::bye() { :; }' >> libown
+    output=$(bpm bundle --check -o out bin/tool 2>&1) && return 1
+    [[ "$output" == *"+own::bye() { :; }"* ]]
+}
+
 # --update
 
 unittest::case::update-reinstalls-runtime-dependencies() {

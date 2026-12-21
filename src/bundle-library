@@ -34,12 +34,13 @@
 # Returns true (0) on success, 1 when the library is refused or its include
 # file is not usable.
 bpm::bundleLibrary() {
-    local libCase libPatternRe libEnd libFile libHeredoc libInclude libIndent libLegacy libLine libModules libNum libPending libPkg libStatus libStmt libStmtNum libTrim libUses libVersion
+    local libCase libDir libPatternRe libEnd libFile libHeredoc libInclude libIndent libLegacy libLine libModules libNum libPending libPkg libStatus libStmt libStmtNum libTrim libUses libVersion
 
     libModules=$1
     libPkg=$2
     shift 2
-    bpm::bundleIniValue libInclude "$libModules/$libPkg" package include
+    bpm::bundlePackageDir libDir "$libModules" "$libPkg"
+    bpm::bundleIniValue libInclude "$libDir" package include
     echo ""
 
     if [[ -z "$libInclude" ]]; then
@@ -48,7 +49,7 @@ bpm::bundleLibrary() {
         return 0
     fi
 
-    libFile="$libModules/$libPkg/$libInclude"
+    libFile="$libDir/$libInclude"
 
     if ! bpm::isRelativePath "$libInclude"; then
         log::error "Library $libPkg wants to include $libInclude but it is outside of the package."
@@ -62,13 +63,13 @@ bpm::bundleLibrary() {
         return 1
     fi
 
-    if ! bpm::isInsidePackage "$libModules/$libPkg" "$libInclude"; then
+    if ! bpm::isInsidePackage "$libDir" "$libInclude"; then
         log::error "Library $libPkg wants to include $libInclude but it is a symbolic link or leads outside of the package."
 
         return 1
     fi
 
-    bpm::bundleIniValue libVersion "$libModules/$libPkg" package version
+    bpm::bundleIniValue libVersion "$libDir" package version
     echo "# --- bpm bundle: $libPkg ${libVersion:-(no version)}, $libInclude ---"
     libCase=0
     libPatternRe='^[(]?[^()]*[)][[:space:]]*(#.*)?$'

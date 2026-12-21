@@ -23,6 +23,12 @@ NAME" is replaced by NAME and the libraries it needs that are not in the
 bundle yet; lines that only load bpm are removed. The output does not
 contain dates or paths, so bundling the same files gives the same bytes.
 
+A line "bpm::include NAME", where NAME is the project's own package
+(name= and include= in [package] of its bpm.ini), bundles the project's
+own library there, after its dependencies. The header shows it as "this
+project". This works for scripts in the project's folder, but not in its
+bpm-modules folder; there NAME is the installed package.
+
 A library may only define functions and variables. Commands at its top
 level, outside functions, are refused with the file and line. Lines that
 load bpm or include a library, from libraries made for bpm 1.x, are removed

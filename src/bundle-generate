@@ -19,7 +19,9 @@
 # and the libraries it needs that are not in the bundle yet, so the script
 # can choose where they go. Only the libraries that no such line needs go
 # before the script. Lines that are only `. bpm` or `source bpm` are
-# removed.
+# removed. When `bundleOwnName` is set (see `bpm::bundleOwnName`), a
+# `bpm::include` line for that name bundles the project's own library, after
+# its dependencies.
 #
 # Nothing in the output depends on the time or on where the files are, so
 # bundling the same files again gives the same bytes.
@@ -50,8 +52,13 @@ bpm::bundleGenerate() {
         if [[ "$genLine" =~ $genRe && -n "${BASH_REMATCH[3]}" ]]; then
             genName=${BASH_REMATCH[3]}
 
-            if ! array::contains "$genName" ${genPkgs[@]+"${genPkgs[@]}"}; then
-                log::error "The script includes $genName, which is not bundled. Add it to [dependencies] in bpm.ini."
+            if array::contains "$genName" ${genPkgs[@]+"${genPkgs[@]}"}; then
+                :
+            elif [[ "$genName" == "${bundleOwnName-}" ]]; then
+                # The project's own library, after its dependencies.
+                genPkgs[${#genPkgs[@]}]=$genName
+            else
+                log::error "The script includes $genName, which is not bundled. Add it to [dependencies] in bpm.ini. A script in a project can also include the project's own library: name=$genName and include=FILE in the [package] section of its bpm.ini."
 
                 return 1
             fi

@@ -52,7 +52,7 @@ if [[ -n "${BPM_LOADED-}" ]] && sourced::isSourced 2> /dev/null; then
     return 0
 fi
 
-BPM_VERSION="2.0.1"
+BPM_VERSION="2.1.0"
 BPM_BUILD_DATE=""
 BPM_GLOBAL_PATH=/usr/lib/bpm-modules
 
@@ -5778,12 +5778,15 @@ bpm() {
 # The project is found by looking for `bpm.ini` in the script's folder and
 # its parents. When the script is `-` it is read from stdin and the search
 # starts in the current folder. Its `[dependencies]` must be installed in the
-# `bpm-modules` folder next to it.
+# `bpm-modules` folder next to it. A script in the project may also include
+# the project's own library; see `bpm::bundleOwnName`.
 #
 # Returns true (0) on success. Returns 1 on errors and when `--check` finds
 # that the output file is not up to date.
 bpm::bundle() {
-    local bundleCheck bundleDir bundleEntry bundleIni bundleMode bundleModules bundleOutput bundlePkgs bundleStatus bundleTemp bundleTempEntry bundleUpdate
+    # bundleOwnName is used by bpm::bundlePackageDir.
+    # shellcheck disable=SC2034
+    local bundleCheck bundleDir bundleEntry bundleIni bundleMode bundleModules bundleOutput bundleOwnName bundlePkgs bundleStatus bundleTemp bundleTempEntry bundleUpdate
 
     bundleCheck=false
     bundleEntry=""
@@ -5864,43 +5867,49 @@ bpm::bundle() {
 
     bundleModules="${bundleIni%/*}/bpm-modules"
     log::debug "Bundle is using INI: $bundleIni"
-
-    if $bundleUpdate; then
-        bpm::bundleUpdate "$bundleIni" "$bundleModules" || return 1
-    fi
-
-    bpm::bundleResolve bundlePkgs "$bundleIni" "$bundleModules" || return 1
-
-    # Write to a temporary file. With -o it is next to the output, so it can
-    # be renamed into place and a failure never leaves half a file.
-    if [[ -n "$bundleOutput" ]] && ! $bundleCheck; then
-        bpm::bundleDirname bundleDir "$bundleOutput"
-        bundleTemp=$(mktemp "$bundleDir/.bpm-bundle.XXXXXX") || return 1
-    else
-        bundleTemp=$(mktemp "${TMPDIR:-/tmp}/bpm-bundle.XXXXXX") || return 1
-    fi
-
     bundleTempEntry=""
 
     if [[ "$bundleEntry" == "-" ]]; then
-        bundleTempEntry=$(mktemp "${TMPDIR:-/tmp}/bpm-bundle-entry.XXXXXX") || {
-            rm -f "$bundleTemp"
-
-            return 1
-        }
+        bundleTempEntry=$(mktemp "${TMPDIR:-/tmp}/bpm-bundle-entry.XXXXXX") || return 1
         cat > "$bundleTempEntry"
         bundleEntry=$bundleTempEntry
     fi
 
+    # bpm::bundlePackageDir uses bundleOwnName.
     bundleStatus=0
-    bpm::bundleGenerate "$bundleModules" "$bundleEntry" ${bundlePkgs[@]+"${bundlePkgs[@]}"} > "$bundleTemp" || bundleStatus=1
+    bpm::bundleOwnName bundleOwnName "$bundleIni" "$bundleDir" "$bundleEntry" || bundleStatus=1
+
+    if [[ "$bundleStatus" -eq 0 ]] && $bundleUpdate; then
+        bpm::bundleUpdate "$bundleIni" "$bundleModules" || bundleStatus=1
+    fi
+
+    if [[ "$bundleStatus" -eq 0 ]]; then
+        bpm::bundleResolve bundlePkgs "$bundleIni" "$bundleModules" || bundleStatus=1
+    fi
+
+    # Write to a temporary file. With -o it is next to the output, so it can
+    # be renamed into place and a failure never leaves half a file.
+    bundleTemp=""
+
+    if [[ "$bundleStatus" -eq 0 ]]; then
+        if [[ -n "$bundleOutput" ]] && ! $bundleCheck; then
+            bpm::bundleDirname bundleDir "$bundleOutput"
+            bundleTemp=$(mktemp "$bundleDir/.bpm-bundle.XXXXXX") || bundleStatus=1
+        else
+            bundleTemp=$(mktemp "${TMPDIR:-/tmp}/bpm-bundle.XXXXXX") || bundleStatus=1
+        fi
+    fi
+
+    if [[ "$bundleStatus" -eq 0 ]]; then
+        bpm::bundleGenerate "$bundleModules" "$bundleEntry" ${bundlePkgs[@]+"${bundlePkgs[@]}"} > "$bundleTemp" || bundleStatus=1
+    fi
 
     if [[ -n "$bundleTempEntry" ]]; then
         rm -f "$bundleTempEntry"
     fi
 
     if [[ "$bundleStatus" -ne 0 ]]; then
-        rm -f "$bundleTemp"
+        [[ -z "$bundleTemp" ]] || rm -f "$bundleTemp"
 
         return 1
     fi
@@ -6051,7 +6060,9 @@ bpm::bundleDirname() {
 # and the libraries it needs that are not in the bundle yet, so the script
 # can choose where they go. Only the libraries that no such line needs go
 # before the script. Lines that are only `. bpm` or `source bpm` are
-# removed.
+# removed. When `bundleOwnName` is set (see `bpm::bundleOwnName`), a
+# `bpm::include` line for that name bundles the project's own library, after
+# its dependencies.
 #
 # Nothing in the output depends on the time or on where the files are, so
 # bundling the same files again gives the same bytes.
@@ -6082,8 +6093,13 @@ bpm::bundleGenerate() {
         if [[ "$genLine" =~ $genRe && -n "${BASH_REMATCH[3]}" ]]; then
             genName=${BASH_REMATCH[3]}
 
-            if ! array::contains "$genName" ${genPkgs[@]+"${genPkgs[@]}"}; then
-                log::error "The script includes $genName, which is not bundled. Add it to [dependencies] in bpm.ini."
+            if array::contains "$genName" ${genPkgs[@]+"${genPkgs[@]}"}; then
+                :
+            elif [[ "$genName" == "${bundleOwnName-}" ]]; then
+                # The project's own library, after its dependencies.
+                genPkgs[${#genPkgs[@]}]=$genName
+            else
+                log::error "The script includes $genName, which is not bundled. Add it to [dependencies] in bpm.ini. A script in a project can also include the project's own library: name=$genName and include=FILE in the [package] section of its bpm.ini."
 
                 return 1
             fi
@@ -6184,11 +6200,13 @@ bpm::bundleGenerate() {
 # `.bpm-source` file says: where it was installed from and the SHA-256
 # checksum of the archive. Packages installed before bpm 1.2.0 have no
 # `.bpm-source` file; their source is shown as unknown. Folder installs have
-# no checksum.
+# no checksum. The project's own package (see `bpm::bundleOwnName`) is shown
+# as "this project", without a checksum, so the header does not change
+# when the project's files change.
 #
 # Returns nothing.
 bpm::bundleHeader() {
-    local headModules headPkg headSha headSpec headUrl headVersion
+    local headDir headModules headPkg headSha headSpec headUrl headVersion
 
     headModules=$1
     shift
@@ -6202,19 +6220,26 @@ bpm::bundleHeader() {
         echo "# Bundled packages, in load order:"
 
         for headPkg in "$@"; do
-            bpm::bundleIniValue headVersion "$headModules/$headPkg" package version
-            bpm::readSourceRecord headSpec "$headModules/$headPkg" spec
-            bpm::readSourceRecord headUrl "$headModules/$headPkg" url
-            bpm::readSourceRecord headSha "$headModules/$headPkg" sha256
+            bpm::bundlePackageDir headDir "$headModules" "$headPkg"
+            bpm::bundleIniValue headVersion "$headDir" package version
+            headVersion=${headVersion//[![:print:]]/?}
             echo "#"
             echo "#   $headPkg ${headVersion:-(no version)}"
+
+            if [[ "$headDir" != "$headModules/$headPkg" ]]; then
+                echo "#     source: this project"
+                continue
+            fi
+
+            bpm::readSourceRecord headSpec "$headDir" spec
+            bpm::readSourceRecord headUrl "$headDir" url
+            bpm::readSourceRecord headSha "$headDir" sha256
 
             # Older or edited records may still have secrets in URLs.
             bpm::publicUrl headUrl "$headUrl"
             bpm::publicUrl headSpec "$headSpec"
             headUrl=${headUrl//[![:print:]]/?}
             headSpec=${headSpec//[![:print:]]/?}
-            headVersion=${headVersion//[![:print:]]/?}
 
             if [[ -n "$headUrl" ]]; then
                 echo "#     source: $headUrl"
@@ -6296,12 +6321,13 @@ bpm::bundleIniValue() {
 # Returns true (0) on success, 1 when the library is refused or its include
 # file is not usable.
 bpm::bundleLibrary() {
-    local libCase libPatternRe libEnd libFile libHeredoc libInclude libIndent libLegacy libLine libModules libNum libPending libPkg libStatus libStmt libStmtNum libTrim libUses libVersion
+    local libCase libDir libPatternRe libEnd libFile libHeredoc libInclude libIndent libLegacy libLine libModules libNum libPending libPkg libStatus libStmt libStmtNum libTrim libUses libVersion
 
     libModules=$1
     libPkg=$2
     shift 2
-    bpm::bundleIniValue libInclude "$libModules/$libPkg" package include
+    bpm::bundlePackageDir libDir "$libModules" "$libPkg"
+    bpm::bundleIniValue libInclude "$libDir" package include
     echo ""
 
     if [[ -z "$libInclude" ]]; then
@@ -6310,7 +6336,7 @@ bpm::bundleLibrary() {
         return 0
     fi
 
-    libFile="$libModules/$libPkg/$libInclude"
+    libFile="$libDir/$libInclude"
 
     if ! bpm::isRelativePath "$libInclude"; then
         log::error "Library $libPkg wants to include $libInclude but it is outside of the package."
@@ -6324,13 +6350,13 @@ bpm::bundleLibrary() {
         return 1
     fi
 
-    if ! bpm::isInsidePackage "$libModules/$libPkg" "$libInclude"; then
+    if ! bpm::isInsidePackage "$libDir" "$libInclude"; then
         log::error "Library $libPkg wants to include $libInclude but it is a symbolic link or leads outside of the package."
 
         return 1
     fi
 
-    bpm::bundleIniValue libVersion "$libModules/$libPkg" package version
+    bpm::bundleIniValue libVersion "$libDir" package version
     echo "# --- bpm bundle: $libPkg ${libVersion:-(no version)}, $libInclude ---"
     libCase=0
     libPatternRe='^[(]?[^()]*[)][[:space:]]*(#.*)?$'
@@ -6465,6 +6491,82 @@ bpm::bundleLibrary() {
     if [[ -n "$libUses" ]]; then
         log::warn "$libUses: $libPkg uses bpm::include or bpm::isSourced, which are not in a bundle."
     fi
+}
+
+
+# Finds out whether a script bundles its own project's library, for
+# `bpm bundle`.
+#
+# $1 - Target variable. Set to the project's package name, or to an empty
+#      string.
+# $2 - The project's `bpm.ini` file.
+# $3 - Folder of the script, a full path.
+# $4 - The script file.
+#
+# The script bundles the project's own library when all of these are true:
+#
+# * The project's `bpm.ini` has `name` and `include` in `[package]`.
+# * The script has a line that is only `bpm::include NAME` for that name.
+# * The script is in the project's folder or below it, but not in its
+#   `bpm-modules` folder. A script in `bpm-modules` belongs to an installed
+#   package, so NAME means the installed package there.
+#
+# Then NAME means the project itself, also when a package with the same name
+# is installed in `bpm-modules`.
+#
+# Returns true (0) on success, 1 when the script can not be read.
+bpm::bundleOwnName() {
+    local ownInclude ownLine ownName ownRe ownResult ownRoot
+
+    ownResult=""
+    ownRoot=${2%/*}
+    bpm::bundleIniValue ownName "$ownRoot" package name
+    bpm::bundleIniValue ownInclude "$ownRoot" package include
+    string::toLower ownName "$ownName"
+
+    if [[ -n "$ownName" && -n "$ownInclude" ]]; then
+        case "$3/" in
+            "$ownRoot/bpm-modules/"*) ;;
+
+            *)
+                ownRe='^[[:space:]]*bpm::include[[:space:]]+([a-zA-Z0-9_-]+)[[:space:]]*(#.*)?$'
+
+                while IFS= read -r ownLine || [[ -n "$ownLine" ]]; do
+                    if [[ "$ownLine" =~ $ownRe && "${BASH_REMATCH[1]}" == "$ownName" ]]; then
+                        ownResult=$ownName
+                        break
+                    fi
+                done < "$4" || return 1
+                ;;
+        esac
+    fi
+
+    local "$1" && assign::value "$1" "$ownResult"
+}
+
+
+# Gets the folder of a package for `bpm bundle`.
+#
+# $1 - Target variable.
+# $2 - Modules folder, `bpm-modules` in the project's folder.
+# $3 - Package name.
+#
+# The folder is `$2/NAME`, where `bpm install` puts packages, except for the
+# project's own package: when NAME is `bundleOwnName` (set by `bpm::bundle`,
+# see `bpm::bundleOwnName`), the folder is the project's folder, the one
+# that has `$2` in it.
+#
+# Returns nothing.
+bpm::bundlePackageDir() {
+    local pkgDirResult
+
+    pkgDirResult="$2/$3"
+
+    if [[ -n "${bundleOwnName-}" && "$3" == "$bundleOwnName" ]]; then
+        bpm::bundleDirname pkgDirResult "$2"
+    fi
+
+    local "$1" && assign::value "$1" "$pkgDirResult"
 }
 
 
@@ -6682,13 +6784,13 @@ bpm::bundleUpdate() {
 # `bpm::bundleResolve`.
 #
 # $1 - Modules folder.
-# $2 - Package name.
+# $2 - Package name. See `bpm::bundlePackageDir` for its folder.
 # $3 - What needs the package, for error messages.
 #
 # Returns true (0) on success. Returns 1 when the package is not installed,
 # when there is a cycle, or when a dependency name is invalid.
 bpm::bundleVisit() {
-    local visitCycle visitDep visitDeps visitIndex
+    local visitCycle visitDep visitDeps visitDir visitIndex
 
     # shellcheck disable=SC2154
     if array::contains "$2" ${resolveOrder[@]+"${resolveOrder[@]}"}; then
@@ -6715,7 +6817,9 @@ bpm::bundleVisit() {
         return 1
     fi
 
-    if [[ ! -d "$1/$2" ]]; then
+    bpm::bundlePackageDir visitDir "$1" "$2"
+
+    if [[ ! -d "$visitDir" ]]; then
         # shellcheck disable=SC2154
         if [[ "$resolveMissingOk" == missing-ok ]]; then
             return 0
@@ -6728,7 +6832,7 @@ bpm::bundleVisit() {
     fi
 
     resolveStack[${#resolveStack[@]}]=$2
-    bpm::bundleDependencies visitDeps "$1/$2/bpm.ini" || return 1
+    bpm::bundleDependencies visitDeps "$visitDir/bpm.ini" || return 1
 
     for visitDep in ${visitDeps[@]+"${visitDeps[@]}"}; do
         bpm::bundleVisit "$1" "$visitDep" "$2" || return 1
@@ -7175,6 +7279,12 @@ it needs, and then SCRIPT. A line in SCRIPT that is only "bpm::include
 NAME" is replaced by NAME and the libraries it needs that are not in the
 bundle yet; lines that only load bpm are removed. The output does not
 contain dates or paths, so bundling the same files gives the same bytes.
+
+A line "bpm::include NAME", where NAME is the project's own package
+(name= and include= in [package] of its bpm.ini), bundles the project's
+own library there, after its dependencies. The header shows it as "this
+project". This works for scripts in the project's folder, but not in its
+bpm-modules folder; there NAME is the installed package.
 
 A library may only define functions and variables. Commands at its top
 level, outside functions, are refused with the file and line. Lines that

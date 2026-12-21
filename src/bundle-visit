@@ -4,13 +4,13 @@
 # `bpm::bundleResolve`.
 #
 # $1 - Modules folder.
-# $2 - Package name.
+# $2 - Package name. See `bpm::bundlePackageDir` for its folder.
 # $3 - What needs the package, for error messages.
 #
 # Returns true (0) on success. Returns 1 when the package is not installed,
 # when there is a cycle, or when a dependency name is invalid.
 bpm::bundleVisit() {
-    local visitCycle visitDep visitDeps visitIndex
+    local visitCycle visitDep visitDeps visitDir visitIndex
 
     # shellcheck disable=SC2154
     if array::contains "$2" ${resolveOrder[@]+"${resolveOrder[@]}"}; then
@@ -37,7 +37,9 @@ bpm::bundleVisit() {
         return 1
     fi
 
-    if [[ ! -d "$1/$2" ]]; then
+    bpm::bundlePackageDir visitDir "$1" "$2"
+
+    if [[ ! -d "$visitDir" ]]; then
         # shellcheck disable=SC2154
         if [[ "$resolveMissingOk" == missing-ok ]]; then
             return 0
@@ -50,7 +52,7 @@ bpm::bundleVisit() {
     fi
 
     resolveStack[${#resolveStack[@]}]=$2
-    bpm::bundleDependencies visitDeps "$1/$2/bpm.ini" || return 1
+    bpm::bundleDependencies visitDeps "$visitDir/bpm.ini" || return 1
 
     for visitDep in ${visitDeps[@]+"${visitDeps[@]}"}; do
         bpm::bundleVisit "$1" "$visitDep" "$2" || return 1

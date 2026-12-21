@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# Gets the folder of a package for `bpm bundle`.
+#
+# $1 - Target variable.
+# $2 - Modules folder, `bpm-modules` in the project's folder.
+# $3 - Package name.
+#
+# The folder is `$2/NAME`, where `bpm install` puts packages, except for the
+# project's own package: when NAME is `bundleOwnName` (set by `bpm::bundle`,
+# see `bpm::bundleOwnName`), the folder is the project's folder, the one
+# that has `$2` in it.
+#
+# Returns nothing.
+bpm::bundlePackageDir() {
+    local pkgDirResult
+
+    pkgDirResult="$2/$3"
+
+    if [[ -n "${bundleOwnName-}" && "$3" == "$bundleOwnName" ]]; then
+        bpm::bundleDirname pkgDirResult "$2"
+    fi
+
+    local "$1" && assign::value "$1" "$pkgDirResult"
+}

@@ -1,0 +1,50 @@
+#!/usr/bin/env bash
+# Finds out whether a script bundles its own project's library, for
+# `bpm bundle`.
+#
+# $1 - Target variable. Set to the project's package name, or to an empty
+#      string.
+# $2 - The project's `bpm.ini` file.
+# $3 - Folder of the script, a full path.
+# $4 - The script file.
+#
+# The script bundles the project's own library when all of these are true:
+#
+# * The project's `bpm.ini` has `name` and `include` in `[package]`.
+# * The script has a line that is only `bpm::include NAME` for that name.
+# * The script is in the project's folder or below it, but not in its
+#   `bpm-modules` folder. A script in `bpm-modules` belongs to an installed
+#   package, so NAME means the installed package there.
+#
+# Then NAME means the project itself, also when a package with the same name
+# is installed in `bpm-modules`.
+#
+# Returns true (0) on success, 1 when the script can not be read.
+bpm::bundleOwnName() {
+    local ownInclude ownLine ownName ownRe ownResult ownRoot
+
+    ownResult=""
+    ownRoot=${2%/*}
+    bpm::bundleIniValue ownName "$ownRoot" package name
+    bpm::bundleIniValue ownInclude "$ownRoot" package include
+    string::toLower ownName "$ownName"
+
+    if [[ -n "$ownName" && -n "$ownInclude" ]]; then
+        case "$3/" in
+            "$ownRoot/bpm-modules/"*) ;;
+
+            *)
+                ownRe='^[[:space:]]*bpm::include[[:space:]]+([a-zA-Z0-9_-]+)[[:space:]]*(#.*)?$'
+
+                while IFS= read -r ownLine || [[ -n "$ownLine" ]]; do
+                    if [[ "$ownLine" =~ $ownRe && "${BASH_REMATCH[1]}" == "$ownName" ]]; then
+                        ownResult=$ownName
+                        break
+                    fi
+                done < "$4" || return 1
+                ;;
+        esac
+    fi
+
+    local "$1" && assign::value "$1" "$ownResult"
+}

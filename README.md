@@ -85,6 +85,18 @@ A line of `SCRIPT` that is only `bpm::include NAME` is replaced by NAME and the 
 
 `bpm bundle` refuses a library with top-level commands; see [Writing a library](#writing-a-library).
 
+A program can also bundle the library of its own package. When the project's `bpm.ini` has `name=NAME` and `include=FILE` in `[package]`, a line `bpm::include NAME` in `SCRIPT` is replaced by the project's `[dependencies]` that are not bundled yet and then `FILE`, checked like any other library. Only that line does it; without it the project's library is not bundled. The header lists the project as `source: this project`, without a checksum, so `--check` only fails when the files change. This applies to scripts in the project's folder and below it, but not in its `bpm-modules` folder: there, and in other projects, NAME is the installed package. In the project, NAME always means the project, even when a package with the same name is installed in `bpm-modules`; the project can not depend on a package with its own name (that is a dependency cycle).
+
+    [package]
+    name=my-lib
+    include=libmy-lib
+
+    [install]
+    my-tool=dist/my-tool
+
+    # bin/my-tool has the line "bpm::include my-lib"
+    bpm bundle -o dist/my-tool bin/my-tool
+
 
 `bpm version`
 -------------

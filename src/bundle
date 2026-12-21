@@ -7,12 +7,15 @@
 # The project is found by looking for `bpm.ini` in the script's folder and
 # its parents. When the script is `-` it is read from stdin and the search
 # starts in the current folder. Its `[dependencies]` must be installed in the
-# `bpm-modules` folder next to it.
+# `bpm-modules` folder next to it. A script in the project may also include
+# the project's own library; see `bpm::bundleOwnName`.
 #
 # Returns true (0) on success. Returns 1 on errors and when `--check` finds
 # that the output file is not up to date.
 bpm::bundle() {
-    local bundleCheck bundleDir bundleEntry bundleIni bundleMode bundleModules bundleOutput bundlePkgs bundleStatus bundleTemp bundleTempEntry bundleUpdate
+    # bundleOwnName is used by bpm::bundlePackageDir.
+    # shellcheck disable=SC2034
+    local bundleCheck bundleDir bundleEntry bundleIni bundleMode bundleModules bundleOutput bundleOwnName bundlePkgs bundleStatus bundleTemp bundleTempEntry bundleUpdate
 
     bundleCheck=false
     bundleEntry=""
@@ -93,43 +96,49 @@ bpm::bundle() {
 
     bundleModules="${bundleIni%/*}/bpm-modules"
     log::debug "Bundle is using INI: $bundleIni"
-
-    if $bundleUpdate; then
-        bpm::bundleUpdate "$bundleIni" "$bundleModules" || return 1
-    fi
-
-    bpm::bundleResolve bundlePkgs "$bundleIni" "$bundleModules" || return 1
-
-    # Write to a temporary file. With -o it is next to the output, so it can
-    # be renamed into place and a failure never leaves half a file.
-    if [[ -n "$bundleOutput" ]] && ! $bundleCheck; then
-        bpm::bundleDirname bundleDir "$bundleOutput"
-        bundleTemp=$(mktemp "$bundleDir/.bpm-bundle.XXXXXX") || return 1
-    else
-        bundleTemp=$(mktemp "${TMPDIR:-/tmp}/bpm-bundle.XXXXXX") || return 1
-    fi
-
     bundleTempEntry=""
 
     if [[ "$bundleEntry" == "-" ]]; then
-        bundleTempEntry=$(mktemp "${TMPDIR:-/tmp}/bpm-bundle-entry.XXXXXX") || {
-            rm -f "$bundleTemp"
-
-            return 1
-        }
+        bundleTempEntry=$(mktemp "${TMPDIR:-/tmp}/bpm-bundle-entry.XXXXXX") || return 1
         cat > "$bundleTempEntry"
         bundleEntry=$bundleTempEntry
     fi
 
+    # bpm::bundlePackageDir uses bundleOwnName.
     bundleStatus=0
-    bpm::bundleGenerate "$bundleModules" "$bundleEntry" ${bundlePkgs[@]+"${bundlePkgs[@]}"} > "$bundleTemp" || bundleStatus=1
+    bpm::bundleOwnName bundleOwnName "$bundleIni" "$bundleDir" "$bundleEntry" || bundleStatus=1
+
+    if [[ "$bundleStatus" -eq 0 ]] && $bundleUpdate; then
+        bpm::bundleUpdate "$bundleIni" "$bundleModules" || bundleStatus=1
+    fi
+
+    if [[ "$bundleStatus" -eq 0 ]]; then
+        bpm::bundleResolve bundlePkgs "$bundleIni" "$bundleModules" || bundleStatus=1
+    fi
+
+    # Write to a temporary file. With -o it is next to the output, so it can
+    # be renamed into place and a failure never leaves half a file.
+    bundleTemp=""
+
+    if [[ "$bundleStatus" -eq 0 ]]; then
+        if [[ -n "$bundleOutput" ]] && ! $bundleCheck; then
+            bpm::bundleDirname bundleDir "$bundleOutput"
+            bundleTemp=$(mktemp "$bundleDir/.bpm-bundle.XXXXXX") || bundleStatus=1
+        else
+            bundleTemp=$(mktemp "${TMPDIR:-/tmp}/bpm-bundle.XXXXXX") || bundleStatus=1
+        fi
+    fi
+
+    if [[ "$bundleStatus" -eq 0 ]]; then
+        bpm::bundleGenerate "$bundleModules" "$bundleEntry" ${bundlePkgs[@]+"${bundlePkgs[@]}"} > "$bundleTemp" || bundleStatus=1
+    fi
 
     if [[ -n "$bundleTempEntry" ]]; then
         rm -f "$bundleTempEntry"
     fi
 
     if [[ "$bundleStatus" -ne 0 ]]; then
-        rm -f "$bundleTemp"
+        [[ -z "$bundleTemp" ]] || rm -f "$bundleTemp"
 
         return 1
     fi

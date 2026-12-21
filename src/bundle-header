@@ -8,11 +8,13 @@
 # `.bpm-source` file says: where it was installed from and the SHA-256
 # checksum of the archive. Packages installed before bpm 1.2.0 have no
 # `.bpm-source` file; their source is shown as unknown. Folder installs have
-# no checksum.
+# no checksum. The project's own package (see `bpm::bundleOwnName`) is shown
+# as "this project", without a checksum, so the header does not change
+# when the project's files change.
 #
 # Returns nothing.
 bpm::bundleHeader() {
-    local headModules headPkg headSha headSpec headUrl headVersion
+    local headDir headModules headPkg headSha headSpec headUrl headVersion
 
     headModules=$1
     shift
@@ -26,19 +28,26 @@ bpm::bundleHeader() {
         echo "# Bundled packages, in load order:"
 
         for headPkg in "$@"; do
-            bpm::bundleIniValue headVersion "$headModules/$headPkg" package version
-            bpm::readSourceRecord headSpec "$headModules/$headPkg" spec
-            bpm::readSourceRecord headUrl "$headModules/$headPkg" url
-            bpm::readSourceRecord headSha "$headModules/$headPkg" sha256
+            bpm::bundlePackageDir headDir "$headModules" "$headPkg"
+            bpm::bundleIniValue headVersion "$headDir" package version
+            headVersion=${headVersion//[![:print:]]/?}
             echo "#"
             echo "#   $headPkg ${headVersion:-(no version)}"
+
+            if [[ "$headDir" != "$headModules/$headPkg" ]]; then
+                echo "#     source: this project"
+                continue
+            fi
+
+            bpm::readSourceRecord headSpec "$headDir" spec
+            bpm::readSourceRecord headUrl "$headDir" url
+            bpm::readSourceRecord headSha "$headDir" sha256
 
             # Older or edited records may still have secrets in URLs.
             bpm::publicUrl headUrl "$headUrl"
             bpm::publicUrl headSpec "$headSpec"
             headUrl=${headUrl//[![:print:]]/?}
             headSpec=${headSpec//[![:print:]]/?}
-            headVersion=${headVersion//[![:print:]]/?}
 
             if [[ -n "$headUrl" ]]; then
                 echo "#     source: $headUrl"
