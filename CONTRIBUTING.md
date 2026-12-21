@@ -7,7 +7,21 @@ Here's a quick list of tips for contributing to this project:
 2. Tests should support any additional functionality.
 3. You should make sure your editor uses [EditorConfig] so you can follow our whitespace rules easily. This is optional, but a convenient way to configure your editor to match our style.
 4. Since this is Bash, please lint with [ShellCheck].
-5. The `bpm` file is generated. Change the files in `lib/` and `src/`, run `bpm install` to get the libraries, then `bpm run build` and commit the rebuilt `bpm` too. Run the tests with `bpm run test`. CI fails when `bpm` is out of date.
+5. The `bpm` file is generated. Change the files in `lib/` and `src/`, then rebuild it and commit the rebuilt `bpm` too. CI fails when `bpm` is out of date.
+
+Building
+--------
+
+`util/build` (or `bpm run build`) makes `bpm` with `bpm bundle`, running the code in `lib/` and `src/` of your working copy, so it doesn't need an installed `bpm`. The libraries in `bpm.ini` must be installed in `bpm-modules/` first. In a fresh clone:
+
+    ./bpm install          # Uses the committed bpm to install the libraries
+    util/build             # Writes ./bpm
+    util/build --check     # Fails if ./bpm is not up to date, like CI
+    PATH="$PWD:$PATH" bpm run test
+
+`util/build --update` installs the latest version of each library first, then builds. Install the libraries with `bpm` 1.2.0 or newer: it records the URL and checksum of each archive, and the header of `bpm` lists them. CI installs from `https://github.com/bpm-rocks/NAME/archive/master.tar.gz`, which is also what the registry uses, so the header is the same either way.
+
+The build has no date in it, so the same source always gives the same `bpm`. To record a date, set `SOURCE_DATE_EPOCH` to a time in seconds since 1970, for example `SOURCE_DATE_EPOCH=$(date +%s) util/build`; `util/build --check` then needs the same value.
 
 Thanks for helping out!
 

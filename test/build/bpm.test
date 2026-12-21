@@ -59,3 +59,28 @@ unittest::case::sourcing-defines-only-the-loader() {
     [[ "$output" == *"bpm::include"* ]] || return 1
     [[ "$output" != *"bpm::install"* ]]
 }
+
+unittest::case::version-has-no-build-date() {
+    local output
+
+    # Builds are reproducible: no date unless SOURCE_DATE_EPOCH is set.
+    output=$(runBuiltBpm version) || return 1
+    [[ "$output" == *"BPM_BUILD_DATE=''"* ]] || return 1
+    [[ "$output" != *built* ]]
+}
+
+unittest::case::bundled-libraries-are-listed() {
+    local output
+
+    output=$(head -n 40 "$BUILT_BPM")
+    [[ "$output" == *"Bundled with \"bpm bundle\""* ]] || return 1
+    [[ "$output" == *"#   assign "* ]] || return 1
+    [[ "$output" != *"unittest"* ]]
+}
+
+unittest::case::help-bundle() {
+    local output
+
+    output=$(runBuiltBpm help bundle 2>&1) || return 1
+    [[ "$output" == "bpm bundle [--update] [--check] [-o FILE] SCRIPT"* ]]
+}

@@ -1,7 +1,44 @@
 #!/usr/bin/env bash
+# Bundled with "bpm bundle". Change the original script and bundle it
+# again instead of editing this file.
+#
+# Bundled packages, in load order:
+#
+#   is 1.1.0
+#     source: https://github.com/bpm-rocks/is/archive/master.tar.gz
+#     sha256: a9e99dd41e3558e16410a50a4992afb75d436d814b57452532d59e6987b8e5c0
+#
+#   assign 1.2.0
+#     source: https://github.com/bpm-rocks/assign/archive/master.tar.gz
+#     sha256: efe28038c008fceb03b21d7862b1bb57412d80caffc7df1dc773e0405a8c666f
+#
+#   strict 1.0.2
+#     source: https://github.com/bpm-rocks/strict/archive/master.tar.gz
+#     sha256: cf526c58267787e25ea8d70cca808694b6ff808ad863b1817b8acf2b4bce2ccf
+#
+#   array 1.1.1
+#     source: https://github.com/bpm-rocks/array/archive/master.tar.gz
+#     sha256: 042e839cb46aa9c72b32df16a39e414678f05f735c908873de386a6a56e4d8d2
+#
+#   string 1.2.5
+#     source: https://github.com/bpm-rocks/string/archive/master.tar.gz
+#     sha256: e047bb332f090e4324d724dcd38e5ea38f1366e7bf12589a3f210f10acaeb1d9
+#
+#   ini 1.2.1
+#     source: https://github.com/bpm-rocks/ini/archive/master.tar.gz
+#     sha256: 0b87c428ec184c78416105c2f177629cbd5bd9e02f85eedd8a56736a62b8fef5
+#
+#   log 1.0.1
+#     source: https://github.com/bpm-rocks/log/archive/master.tar.gz
+#     sha256: 53b277f9f16a6961bec75bcd5edde0967262fdad6d4243d0369bec10222c76fa
+#
+#   path 1.0.1
+#     source: https://github.com/bpm-rocks/path/archive/master.tar.gz
+#     sha256: b421f6b0d440ba1c9863585348c4ed345dd8112f474439d1db7284f9776f2a49
+
 # Bash Package Manager (BPM)
-BPM_VERSION="1.1.9"
-BPM_BUILD_DATE="2026-12-21T01:17:29+00:00"
+BPM_VERSION="1.2.0"
+BPM_BUILD_DATE=""
 BPM_GLOBAL_PATH=/usr/lib/bpm-modules
 
 # Includes a library that was installed via `bpm install`.
@@ -133,13 +170,64 @@ bpm::isSourced() {
 # Do not execute anything further when we are sourced.
 bpm::isSourced && return
 
-bpm_include_is=$0
+# "bpm bundle" puts the libraries from bpm.ini's [dependencies] here, in the
+# order they need to load.
+# --- bpm bundle: loader ---
+# bpm::include for this bundle. The libraries are already loaded, so it
+# only checks that the library was bundled. It never looks for other files
+# and never loads another bpm.
+bpm::include() {
+    local bpmBundleVar
+
+    if [[ -z "${1-}" ]]; then
+        echo "No module name specified." >&2
+
+        return 2
+    fi
+
+    if [[ "$1" != *[!a-zA-Z0-9_-]* ]]; then
+        bpmBundleVar="bpm_include_$1"
+        bpmBundleVar=${bpmBundleVar//-/_}
+
+        if [[ -n "${!bpmBundleVar-}" ]]; then
+            return 0
+        fi
+    fi
+
+    echo "BPM include not bundled: $1 (add it to [dependencies] in bpm.ini and run 'bpm bundle' again)" >&2
+
+    return 1
+}
+
+# Returns true (0) when the calling file is being sourced.
+bpm::isSourced() {
+    [[ "${FUNCNAME[1]-}" == "source" ]]
+}
+
+# --- bpm bundle: is 1.1.0, libis ---
+bpm_include_is=bundled
 #!/usr/bin/env bash
+
+# Internal. Determine if the argument is a plain variable name: a letter or
+# underscore followed by letters, digits and underscores. Array elements such
+# as "arr[1]" are not plain names. Only pattern matching is used, so the name
+# is never evaluated. The characters are listed instead of using ranges like
+# [a-z], whose meaning depends on the locale. No local variables are used, so
+# they can not hide the caller's variables.
+#
+# $1 - The name to check.
+#
+# Returns true (0) for a plain variable name, false (1) otherwise.
+is::_isName() {
+    [[ -n "${1-}" && "$1" != [0123456789]* && "$1" != *[!abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_]* ]]
+}
+
 
 # Determine if a given environment variable exists and if it is an array.
 # This is true for normal arrays and for associative arrays.
 #
-# $1 - Name of environment variable.
+# $1 - Name of environment variable. Only plain variable names are accepted;
+#      anything else, such as "arr[1]", returns false.
 #
 # Examples
 #
@@ -168,6 +256,7 @@ bpm_include_is=$0
 # Returns true (0) if the named variable exists and if it is an array.
 # Returns false (1) otherwise.
 is::array() {
+    is::_isName "${1-}" || return 1
     [[ "$(declare -p -- "${1-}" 2> /dev/null)" == "declare -"[aA]* ]]
 }
 
@@ -175,7 +264,8 @@ is::array() {
 # Determine if a given environment variable exists and if it is an associative
 # array.
 #
-# $1 - Name of environment variable.
+# $1 - Name of environment variable. Only plain variable names are accepted;
+#      anything else, such as "arr[1]", returns false.
 #
 # Examples
 #
@@ -195,6 +285,7 @@ is::array() {
 # Returns true (0) if the named variable exists and if it is an associative
 # array. Returns false (1) otherwise.
 is::associativeArray() {
+    is::_isName "${1-}" || return 1
     [[ "$(declare -p -- "${1-}" 2> /dev/null)" == "declare -A"* ]]
 }
 
@@ -225,11 +316,11 @@ is::function() {
 
 # Determine if a variable is assigned, even if it is assigned an empty value.
 #
-# $1 - Variable name to check. May include an array subscript, such as
-#      "arr[1]", to check a single element. Names that are not valid
-#      variable names return false. Do not pass untrusted input: like any
-#      Bash indirect expansion, an array subscript is evaluated, so it can
-#      run commands.
+# $1 - Variable name to check. Only plain variable names are accepted
+#      (a letter or underscore followed by letters, digits and
+#      underscores). Anything else returns false without being evaluated,
+#      including array elements such as "arr[1]". To check an array element,
+#      test it directly, as shown in the examples.
 #
 # Examples
 #
@@ -245,30 +336,39 @@ is::function() {
 #       echo "This is true, the variable is set"
 #   fi
 #
-# Returns true (0) if the variable is set, false (1) if the variable is unset.
+#   # Array elements are not accepted. Check them without is::set.
+#   arr=(zero one)
+#
+#   if [[ -n "${arr[1]+set}" ]]; then
+#       echo "arr[1] is set"
+#   fi
+#
+# Returns true (0) if the variable is set, false (1) if the variable is unset
+# or the name is not a plain variable name.
 is::set() {
-    # Indirect expansion of an invalid name is a fatal error in a script, so
-    # only expand NAME or NAME[SUBSCRIPT].
-    if [[ "${1-}" != [a-zA-Z_]* || "${1%%\[*}" == *[!a-zA-Z0-9_]* ]]; then
-        return 1
-    fi
-
-    if [[ "$1" != "${1%%\[*}" && "$1" != "${1%%\[*}"\[?*\] ]]; then
-        return 1
-    fi
-
+    # Indirect expansion evaluates array subscripts, which can run commands,
+    # and an invalid name is a fatal error in a script. Only expand plain
+    # names.
+    is::_isName "${1-}" || return 1
     [[ "${!1-a}" == "${!1-b}" ]]
 }
-bpm_include_assign=$0
+
+# --- bpm bundle: assign 1.2.0, libassign ---
+bpm_include_assign=bundled
 #!/usr/bin/env bash
 
-# Array Splitting
-# ---------------
+# Variable Names
+# --------------
 #
-# IFS must be set to a string containing space or unset in order for
-# the array slicing to work regardless of the current IFS setting on
-# bash 3.  This is detailed further at
-# https://github.com/fidian/gg-core/pull/7
+# Every function that writes to (or reads from) a variable named by the
+# caller only accepts plain variable names, as checked by assign::isName.
+# Anything else, including array elements such as "arr[1]", makes the
+# function return false (1) without running or assigning anything. Bash
+# evaluates array subscripts, so a name like 'z[$(cmd)]' would otherwise run
+# cmd. To put a value into an array element, use two steps:
+#
+#   assign::value tmp "hello"
+#   arr[1]=$tmp
 
 # bpm is found on PATH at runtime, so ShellCheck can not follow it.
 # shellcheck disable=SC1091
@@ -277,7 +377,7 @@ bpm::include is
 # Send an array as a variable up to caller of a function. It is best used
 # with some odd syntax as shown in the example, which preserves empty arrays.
 #
-# $1   - Variable name
+# $1   - Variable name. Must be a plain variable name (see assign::isName).
 # $2-@ - Array elements
 #
 # Examples
@@ -292,18 +392,15 @@ bpm::include is
 # Returns nothing. Returns false (1) without assigning anything when the
 # variable name is not a plain variable name.
 assign::array() {
-    local IFS
-
-    # The name is used in eval, so only allow plain variable names.
-    if [[ "${1-}" != [a-zA-Z_]* || "${1-}" == *[!a-zA-Z0-9_]* ]]; then
-        return 1
-    fi
-
-    # Must set IFS - see the "Array Splitting" discussion.
-    IFS=
+    # The name is used in eval, so only allow plain variable names. No
+    # local variables are used because they would hide the caller's
+    # variables.
+    assign::isName "${1-}" || return 1
     unset -v "$1"
 
-    eval "$(printf "%s=(\"\${@:2}\")" "$1")"
+    # The name is expanded now; "shift" and "$@" run inside eval, so this
+    # becomes: shift; NAME=("$@")
+    eval "shift; $1=(\"\$@\")"
 }
 
 
@@ -336,35 +433,23 @@ assign::array() {
 #   set | grep ^unsetValue
 #   # Neither shows up.
 #
-# The source may also be an array element, such as "theArray[1]". Arrays are
-# copied as a list of values, so indexes of sparse arrays and keys of
-# associative arrays are not kept.
+# Both names must be plain variable names (see assign::isName). To copy an
+# array element, copy its value instead, such as
+# `assign::value dest "${theArray[1]}"`. Arrays are copied as a list of
+# values, so indexes of sparse arrays and keys of associative arrays are not
+# kept.
 #
-# Returns nothing. Returns false (1) without changing the destination when the
-# source is not a variable name or array element. Returns false (1) when the
-# source is an array and the destination is not a plain variable name.
+# Returns nothing. Returns false (1) without changing the destination when
+# either name is not a plain variable name.
 assign::byRef() {
-    # Only allow "name" or "name[...]" as the source. Anything else either
-    # stops the shell with "invalid variable name" or reads a special
-    # parameter. No local variables are used because they would hide the
-    # caller's variables.
-    if [[ "${2-}" != [a-zA-Z_]* || "${2%%[[]*}" == *[!a-zA-Z0-9_]* ]]; then
-        return 1
-    fi
-
-    if [[ "$2" == *[[]* && "$2" != *[]] ]]; then
-        return 1
-    fi
-
+    # Both names are expanded indirectly or used in eval, so only allow
+    # plain variable names. No local variables are used because they would
+    # hide the caller's variables.
+    assign::isName "${1-}" || return 1
+    assign::isName "${2-}" || return 1
     unset -v "$1"
 
     if is::array "$2"; then
-        # The destination is used in eval, so only allow plain variable
-        # names.
-        if [[ "${1-}" != [a-zA-Z_]* || "${1-}" == *[!a-zA-Z0-9_]* ]]; then
-            return 1
-        fi
-
         # This looks awful. It generates a string like this
         # [[ ${#SRC[@]} -gt 0 ]] && DST=("${SRC[@]}") || DST=()
         eval "$(printf "[[ \${#%s[@]} -gt 0 ]] && %s=(\"\${%s[@]}\") || %s=()" "$2" "$1" "$2" "$1")"
@@ -378,7 +463,7 @@ assign::byRef() {
 # Assign stdin to a value, preserving all newlines and everything that is
 # piped in.
 #
-# $1 - Variable name.
+# $1 - Variable name. Must be a plain variable name (see assign::isName).
 #
 # Examples:
 #
@@ -398,8 +483,10 @@ assign::byRef() {
 #   It can have "quotes", 'apostrophes' and `backticks`.
 #   EOF
 #
-# Returns nothing. Returns false (1) when the variable name is not valid.
+# Returns nothing. Returns false (1) without reading stdin or assigning
+# anything when the variable name is not a plain variable name.
 assign::pipe() {
+    assign::isName "${1-}" || return 1
     assign::value "$1" "$(
         cat
 
@@ -415,9 +502,39 @@ assign::pipe() {
 }
 
 
+# Determine if a name is a plain variable name: a letter or underscore
+# followed by letters, digits and underscores, such as `[a-zA-Z_][a-zA-Z0-9_]*`.
+# Array elements such as "arr[1]" are not plain names. The name is only
+# matched against a pattern and is never evaluated, so it is safe to call
+# with untrusted input. It uses no local variables.
+#
+# $1 - The name to check.
+#
+# Examples
+#
+#   assign::isName result      # true
+#   assign::isName _tmp2       # true
+#   assign::isName "arr[1]"    # false
+#   assign::isName 1abc        # false
+#   assign::isName ""          # false
+#
+#   # Validate a name before using it yourself.
+#   if ! assign::isName "$1"; then
+#       echo "Invalid variable name" >&2
+#       return 1
+#   fi
+#
+# Returns true (0) for a plain variable name, false (1) otherwise.
+assign::isName() {
+    # The characters are listed instead of using ranges like [a-z], whose
+    # meaning depends on the locale.
+    [[ -n "${1-}" && "$1" != [0123456789]* && "$1" != *[!abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_]* ]]
+}
+
+
 # Send a variable up to the parent of the caller of this function.
 #
-# $1 - Variable name.
+# $1 - Variable name. Must be a plain variable name (see assign::isName).
 # $2 - Value to assign.
 #
 # Examples
@@ -432,12 +549,491 @@ assign::pipe() {
 #   callFunc dest
 #   echo "$dest"  # writes "the value"
 #
-# Returns nothing.
+#   # Array elements are not accepted. Assign a plain variable, then copy.
+#   assign::value tmp "hello"
+#   arr[1]=$tmp
+#
+# Returns nothing. Returns false (1) without assigning anything when the
+# variable name is not a plain variable name.
 assign::value() {
+    assign::isName "${1-}" || return 1
     unset -v "$1"
     printf -v "$1" '%s' "${2-}"
 }
-bpm_include_string=$0
+
+# --- bpm bundle: strict 1.0.2, libstrict ---
+bpm_include_strict=bundled
+#!/usr/bin/env bash
+
+# bpm is found on PATH at runtime, so ShellCheck can not follow it.
+# shellcheck disable=SC1091
+bpm::include assign
+
+# Check if errors are ignored. Be careful, calling this function inside of
+# a conditional will completely change the answer.
+#
+# $1 - Result should be placed in this variable.
+#
+# The value that's stored in the variable named by `$1` will be one of these
+# values:
+#
+# * `true` - Errors are honored.
+# * `false` - Errors are not honored.
+#
+# By "honored", it means that the program should terminate when `set -eE` is
+# enabled. Bash 3.2 always reports `true`.
+#
+# Examples
+#
+#   strict::checkErrorsHonored honored
+#   echo "$honored"  # true, unless this code is inside a conditional
+#
+#   # Using ||, &&, or any other conditional changes the context.
+#   strict::checkErrorsHonored honored || :
+#   echo "$honored"  # false
+#
+# Returns nothing.
+strict::checkErrorsHonored() {
+    local result
+
+    result="$(
+        # Subshells are used to help avoid cleanup.
+        set +eE
+        trap - ERR
+
+        checkIfIgnored() {
+            (
+                set -eE
+                false
+                true
+            )
+        }
+
+        checkIfIgnored
+
+        # Calling checkIfIgnored in a conditional would change the answer.
+        # shellcheck disable=SC2181
+        if [[ $? -eq 0 ]]; then
+            echo false
+        else
+            echo true
+        fi
+    )"
+
+    local "$1" && assign::value "$1" "$result"
+}
+
+
+# Turns off strict mode.
+#
+# Examples
+#
+#   # Turn on strict mode
+#   strict::mode
+#
+#   # Turn off strict mode
+#   strict::disable
+#
+# Returns nothing.
+strict::disable() {
+    set +eEu +o pipefail
+    shopt -u extdebug
+    trap - ERR
+
+    #: This is the default IFS
+    IFS=$' \t\n'
+}
+
+
+# The ERR trap calls this function to report on the error location
+# right before dying.  See `strict::mode` for further details.
+#
+# $1 - Status from failed command.
+#
+# Example
+#
+#   # This sets the error trap.
+#   strict::mode
+#
+#   # Cause an error
+#   ls some-file-that-is-not-there
+#   # This calls the ERR trap, passing 2 as the status code.
+#
+# Returns nothing.
+strict::failure() {
+    # These must be read by the first command. Every later command changes
+    # them, and Bash 5.1 and newer also change BASH_COMMAND when entering a
+    # subshell.
+    local failedCommand=$BASH_COMMAND pipeStatus=("${PIPESTATUS[@]}")
+
+    # The subshell keeps "set +x" and the variables from leaking.
+    (
+        set +x
+        local argsList argsLeft i nextArg
+
+        echo "Error detected - status code $1" >&2
+        echo "Command:  $failedCommand" >&2
+        echo "Location:  ${BASH_SOURCE[1]:-unknown}, line ${BASH_LINENO[0]:-unknown}" >&2
+
+        if [[ ${#pipeStatus[@]} -gt 1 ]]; then
+            echo "Pipe status: " "${pipeStatus[@]}" >&2
+        fi
+
+        i=$#
+        nextArg=$#
+
+        if [[ $i -lt ${#BASH_LINENO[@]} ]]; then
+            echo "Stack Trace:" >&2
+        else
+            echo "Stack trace is unavailable" >&2
+        fi
+
+        while [[ $i -lt ${#BASH_LINENO[@]} ]]; do
+            argsList=()
+
+            if [[ ${#BASH_ARGC[@]} -gt $i && ${#BASH_ARGV[@]} -ge $(( nextArg + BASH_ARGC[i] )) ]]; then
+                for (( argsLeft = BASH_ARGC[i]; argsLeft; --argsLeft )); do
+                    # Note: this reverses the order on purpose
+                    argsList[argsLeft]=${BASH_ARGV[nextArg]}
+                    (( nextArg ++ ))
+                done
+
+                if [[ ${#argsList[@]} -gt 0 ]]; then
+                    printf -v argsList " %q" "${argsList[@]}"
+                else
+                    argsList=""
+                fi
+
+                if [[ ${#argsList} -gt 255 ]]; then
+                    argsList=${argsList:0:250}...
+                fi
+            else
+                argsList=""
+            fi
+
+            echo "    [$i] ${FUNCNAME[i]:+${FUNCNAME[i]}(): }${BASH_SOURCE[i]}, line ${BASH_LINENO[i - 1]} -> ${FUNCNAME[i]:-${BASH_SOURCE[i]##*/}}$argsList" >&2
+            (( i ++ ))
+        done
+    )
+}
+
+
+# Enables "strict mode" for Bash, based off [unofficial bash strict mode].
+# Errors will kill the program.  Accessing undefined variables will cause
+# errors (and exit the program).  Commands in pipelines that return a non-zero
+# status code will also cause errors and kill the program.  An ERR trap is also
+# enabled that will produce a stack trace when errors happen.
+#
+# Not all errors are caught. There's an error context in Bash that ignores
+# errors, so be careful when you intend to rely on this behavior. It is only
+# here as a safety net to catch you in case of problems, not a babysitter
+# to prevent you from starting the house on fire.
+#
+# This is intended to be used at the beginning of your shell scripts in order
+# to ensure correctness in your programming.
+#
+# Examples
+#
+#   #!/usr/bin/env bash
+#   . bpm
+#   bpm::include strict
+#   strict::mode
+#
+# [unofficial bash strict mode]: http://redsymbol.net/articles/unofficial-bash-strict-mode/
+#
+# Returns nothing.
+strict::mode() {
+    set -eEu -o pipefail
+    shopt -s extdebug
+    IFS=$'\t\n'
+    trap 'strict::failure $?' ERR
+}
+
+
+# Runs a command and captures its return code, even when strict mode is
+# enabled.  The variable name you specify is set to the return code of the
+# command.
+#
+# $1   - Name of variable that should get the return value / status code.
+# $2-@ - Command and arguments to run.
+#
+# This is intended to be used along with `strict::mode`.  It helps counter
+# the newer Bash behavior where the error exit flag is suppressed in
+# specific contexts.
+#
+# Execution of a command happens in a subshell.  If you are running a function
+# with `strict::run`, please keep in mind that it can not export values
+# to the parent context for use by the caller. The command runs as a
+# background job, so in scripts its standard input is `/dev/null`.
+#
+# When the caller is already in a context where Bash ignores errors (see
+# `strict::checkErrorsHonored`), errors are also ignored inside the command.
+#
+# Example:
+#
+#   #!/usr/bin/env bash
+#   . bpm
+#   bpm::include strict
+#   strict::mode
+#
+#   strict::run result grep "some-string" /etc/some-file.cfg > /dev/null 2>&1
+#
+#   if [[ "$result" -eq 0 ]]; then
+#       echo "some-string was found"
+#   else
+#       echo "some-string was not found"
+#   fi
+#
+# Returns nothing.
+strict::run() {
+    local dest restoreErrors result
+
+    dest=${1-}
+    shift
+
+    #: Gathering current settings and traps for ERR
+    #: so we can restore them later. Only -e and -E are changed. $- can
+    #: also hold flags that "set" refuses, such as "c" from "bash -c",
+    #: "s" and "i", so it can not be passed to "set" as-is.
+    restoreErrors=$(trap -p ERR)
+
+    case "$-" in
+        *E*)
+            restoreErrors="set -E;$restoreErrors"
+            ;;
+    esac
+
+    case "$-" in
+        *e*)
+            restoreErrors="set -e;$restoreErrors"
+            ;;
+    esac
+
+    # Disabling errors only for the area around this subshell.  For once,
+    # we don't want it to exit if the subshell fails and we don't
+    # want it logging a stack trace just for this line.  We do,
+    # however, want strict mode enabled inside the subshell.
+    set +eE
+    trap - ERR
+    (
+        # Can't seem to find a safe way to pass the tests without using & and
+        # "wait". Open to ideas.
+        eval "$restoreErrors"
+        "$@" &
+        wait "$!" && return $?
+    )
+
+    result=$?
+    eval "$restoreErrors"
+
+    local "$dest" && assign::value "$dest" "$result"
+}
+
+# --- bpm bundle: array 1.1.1, libarray ---
+bpm_include_array=bundled
+#!/usr/bin/env bash
+
+# bpm is found on PATH at runtime, so ShellCheck can not follow it.
+# shellcheck disable=SC1091
+bpm::include assign
+bpm::include strict
+
+
+# Determines if a value is in an array.
+#
+# $1    - The value to seek in the array.
+# $2-$@ - Array elements.
+#
+# Examples
+#
+#   local index list
+#
+#   list=(one two three "four four")
+#
+#   if array::contains one "${list[@]}"; then
+#       # This one works
+#       echo "one is found"
+#   fi
+#
+#   if array::contains four "${list[@]}"; then
+#       echo "four should not be found"
+#       echo "'four four' with a space would be found"
+#   fi
+#
+# Returns true (0) if $1 is found in the list of other arguments, false (1)
+# otherwise.
+array::contains() {
+    local check needle
+
+    needle=$1
+    shift 1
+
+    for check in "$@"; do
+        if [[ "$needle" == "$check" ]]; then
+            return 0
+        fi
+    done
+
+    return 1
+}
+
+
+# Run a list of values through a filter. When the filter returns an error,
+# remove that element from the list.
+#
+# $1    - Variable name where the final list will be placed.
+# $2    - Function or command to run. Receives one argument: a single value
+#         from the list.
+# $3-$@ - List of values in the array.
+#
+# Examples
+#
+#   removeAnimals() {
+#       case "$1" in
+#           dog|cat|cow|moose)
+#               # Return failure and the elements will be removed.
+#               return 1
+#               ;;
+#       esac
+#
+#       return 0
+#   }
+#
+#   words=(a dog and a cat chased a cow)
+#   array::filter filtered removeAnimals "${words[@]}"
+#
+#   # Prints "a and a chased a". The special hyphen allows you to print an
+#   # empty array in strict mode.
+#   echo "${filtered[@]-}"
+#
+# Returns nothing. Returns false (1) without assigning anything when the
+# variable name is not a plain variable name.
+array::filter() {
+    local filter result returnCode target
+
+    target=$1
+    shift
+    filter=$1
+    shift
+    result=()
+
+    # Only allow plain variable names. assign::array refuses others too, but
+    # checking first avoids running the filter for nothing.
+    if [[ "$target" != [a-zA-Z_]* || "$target" == *[!a-zA-Z0-9_]* ]]; then
+        return 1
+    fi
+
+    while [[ $# -gt 0 ]]; do
+        strict::run returnCode "$filter" "$1"
+
+        if [[ "$returnCode" -eq 0 ]]; then
+            result[${#result[@]}]=$1
+        fi
+
+        shift
+    done
+
+    # shellcheck disable=SC2068
+    local "$target" && assign::array "$target" ${result[@]+"${result[@]}"}
+}
+
+
+# Check if a value is in an array.  If the value is found, the index within
+# the array is assigned to the destination variable and this returns true.
+# If it is not in the array, nothing is assigned and the function returns
+# an error.
+#
+# $1    - Destination value for storing the index that is found.
+# $2    - The value to seek in the array.
+# $3-$@ - Array elements.
+#
+# The destination variable is only set when the element is found.
+#
+# Examples
+#
+#   local index list
+#
+#   list=(one two three "four four")
+#
+#   if array::indexOf index one "${list[@]}"; then
+#       # This one works
+#       echo "one is found at index $index"
+#   fi
+#
+#   if array::indexOf index four "${list[@]}"; then
+#       echo "four should not be found"
+#       echo "'four four' with a space would be found"
+#       echo "\$index will not be updated"
+#   fi
+#
+# Returns success if $2 is found in the list of other arguments. Returns false
+# (1) without assigning anything when the variable name is not a plain
+# variable name.
+array::indexOf() {
+    local check index needle target
+
+    target=${1-}
+    needle=${2-}
+    shift 2
+    index=0
+
+    # The name is passed to "local" and assigned by reference, where an
+    # array subscript would be evaluated. Only allow plain variable names.
+    if [[ "$target" != [a-zA-Z_]* || "$target" == *[!a-zA-Z0-9_]* ]]; then
+        return 1
+    fi
+
+    for check in "$@"; do
+        if [[ "$needle" == "$check" ]]; then
+            local "$target" && assign::value "$target" "$index"
+
+            return 0
+        fi
+
+        index=$((index + 1))
+    done
+
+    return 1
+}
+
+
+# Join / implode an array
+#
+# $1    - Variable name to receive the joined content
+# $2    - Joiner
+# $3-$@ - Elements to join
+#
+# The joiner is used as-is; "%" and "\" in it have no special meaning.
+#
+# Returns nothing. Returns false (1) without assigning anything when the
+# variable name is not a plain variable name.
+array::join() {
+    local format joiner result target
+
+    target=${1-}
+    joiner=${2-}
+    shift
+    shift
+
+    # The name is passed to "local" and assigned by reference, where an
+    # array subscript would be evaluated. Only allow plain variable names.
+    if [[ "$target" != [a-zA-Z_]* || "$target" == *[!a-zA-Z0-9_]* ]]; then
+        return 1
+    fi
+
+    # The joiner becomes part of the printf format, so escape the
+    # characters printf treats specially. "--" stops a joiner starting with
+    # a hyphen from being read as an option.
+    format=${joiner//\\/\\\\}
+    format=${format//%/%%}
+    printf -v result -- "$format%s" "$@"
+    result=${result:${#joiner}}
+
+    local "$target" && assign::value "$target" "$result"
+}
+
+# --- bpm bundle: string 1.2.5, libstring ---
+bpm_include_string=bundled
 #!/usr/bin/env bash
 
 # bpm is found on PATH at runtime, so ShellCheck can not follow it.
@@ -3460,1006 +4056,9 @@ string::trimStrings() {
 }
 
 
-bpm_include_strict=$0
-#!/usr/bin/env bash
 
-# bpm is found on PATH at runtime, so ShellCheck can not follow it.
-# shellcheck disable=SC1091
-bpm::include assign
-
-# Check if errors are ignored. Be careful, calling this function inside of
-# a conditional will completely change the answer.
-#
-# $1 - Result should be placed in this variable.
-#
-# The value that's stored in the variable named by `$1` will be one of these
-# values:
-#
-# * `true` - Errors are honored.
-# * `false` - Errors are not honored.
-#
-# By "honored", it means that the program should terminate when `set -eE` is
-# enabled. Bash 3.2 always reports `true`.
-#
-# Examples
-#
-#   strict::checkErrorsHonored honored
-#   echo "$honored"  # true, unless this code is inside a conditional
-#
-#   # Using ||, &&, or any other conditional changes the context.
-#   strict::checkErrorsHonored honored || :
-#   echo "$honored"  # false
-#
-# Returns nothing.
-strict::checkErrorsHonored() {
-    local result
-
-    result="$(
-        # Subshells are used to help avoid cleanup.
-        set +eE
-        trap - ERR
-
-        checkIfIgnored() {
-            (
-                set -eE
-                false
-                true
-            )
-        }
-
-        checkIfIgnored
-
-        # Calling checkIfIgnored in a conditional would change the answer.
-        # shellcheck disable=SC2181
-        if [[ $? -eq 0 ]]; then
-            echo false
-        else
-            echo true
-        fi
-    )"
-
-    local "$1" && assign::value "$1" "$result"
-}
-
-
-# Turns off strict mode.
-#
-# Examples
-#
-#   # Turn on strict mode
-#   strict::mode
-#
-#   # Turn off strict mode
-#   strict::disable
-#
-# Returns nothing.
-strict::disable() {
-    set +eEu +o pipefail
-    shopt -u extdebug
-    trap - ERR
-
-    #: This is the default IFS
-    IFS=$' \t\n'
-}
-
-
-# The ERR trap calls this function to report on the error location
-# right before dying.  See `strict::mode` for further details.
-#
-# $1 - Status from failed command.
-#
-# Example
-#
-#   # This sets the error trap.
-#   strict::mode
-#
-#   # Cause an error
-#   ls some-file-that-is-not-there
-#   # This calls the ERR trap, passing 2 as the status code.
-#
-# Returns nothing.
-strict::failure() {
-    # These must be read by the first command. Every later command changes
-    # them, and Bash 5.1 and newer also change BASH_COMMAND when entering a
-    # subshell.
-    local failedCommand=$BASH_COMMAND pipeStatus=("${PIPESTATUS[@]}")
-
-    # The subshell keeps "set +x" and the variables from leaking.
-    (
-        set +x
-        local argsList argsLeft i nextArg
-
-        echo "Error detected - status code $1" >&2
-        echo "Command:  $failedCommand" >&2
-        echo "Location:  ${BASH_SOURCE[1]:-unknown}, line ${BASH_LINENO[0]:-unknown}" >&2
-
-        if [[ ${#pipeStatus[@]} -gt 1 ]]; then
-            echo "Pipe status: " "${pipeStatus[@]}" >&2
-        fi
-
-        i=$#
-        nextArg=$#
-
-        if [[ $i -lt ${#BASH_LINENO[@]} ]]; then
-            echo "Stack Trace:" >&2
-        else
-            echo "Stack trace is unavailable" >&2
-        fi
-
-        while [[ $i -lt ${#BASH_LINENO[@]} ]]; do
-            argsList=()
-
-            if [[ ${#BASH_ARGC[@]} -gt $i && ${#BASH_ARGV[@]} -ge $(( nextArg + BASH_ARGC[i] )) ]]; then
-                for (( argsLeft = BASH_ARGC[i]; argsLeft; --argsLeft )); do
-                    # Note: this reverses the order on purpose
-                    argsList[argsLeft]=${BASH_ARGV[nextArg]}
-                    (( nextArg ++ ))
-                done
-
-                if [[ ${#argsList[@]} -gt 0 ]]; then
-                    printf -v argsList " %q" "${argsList[@]}"
-                else
-                    argsList=""
-                fi
-
-                if [[ ${#argsList} -gt 255 ]]; then
-                    argsList=${argsList:0:250}...
-                fi
-            else
-                argsList=""
-            fi
-
-            echo "    [$i] ${FUNCNAME[i]:+${FUNCNAME[i]}(): }${BASH_SOURCE[i]}, line ${BASH_LINENO[i - 1]} -> ${FUNCNAME[i]:-${BASH_SOURCE[i]##*/}}$argsList" >&2
-            (( i ++ ))
-        done
-    )
-}
-
-
-# Enables "strict mode" for Bash, based off [unofficial bash strict mode].
-# Errors will kill the program.  Accessing undefined variables will cause
-# errors (and exit the program).  Commands in pipelines that return a non-zero
-# status code will also cause errors and kill the program.  An ERR trap is also
-# enabled that will produce a stack trace when errors happen.
-#
-# Not all errors are caught. There's an error context in Bash that ignores
-# errors, so be careful when you intend to rely on this behavior. It is only
-# here as a safety net to catch you in case of problems, not a babysitter
-# to prevent you from starting the house on fire.
-#
-# This is intended to be used at the beginning of your shell scripts in order
-# to ensure correctness in your programming.
-#
-# Examples
-#
-#   #!/usr/bin/env bash
-#   . bpm
-#   bpm::include strict
-#   strict::mode
-#
-# [unofficial bash strict mode]: http://redsymbol.net/articles/unofficial-bash-strict-mode/
-#
-# Returns nothing.
-strict::mode() {
-    set -eEu -o pipefail
-    shopt -s extdebug
-    IFS=$'\t\n'
-    trap 'strict::failure $?' ERR
-}
-
-
-# Runs a command and captures its return code, even when strict mode is
-# enabled.  The variable name you specify is set to the return code of the
-# command.
-#
-# $1   - Name of variable that should get the return value / status code.
-# $2-@ - Command and arguments to run.
-#
-# This is intended to be used along with `strict::mode`.  It helps counter
-# the newer Bash behavior where the error exit flag is suppressed in
-# specific contexts.
-#
-# Execution of a command happens in a subshell.  If you are running a function
-# with `strict::run`, please keep in mind that it can not export values
-# to the parent context for use by the caller. The command runs as a
-# background job, so in scripts its standard input is `/dev/null`.
-#
-# When the caller is already in a context where Bash ignores errors (see
-# `strict::checkErrorsHonored`), errors are also ignored inside the command.
-#
-# Example:
-#
-#   #!/usr/bin/env bash
-#   . bpm
-#   bpm::include strict
-#   strict::mode
-#
-#   strict::run result grep "some-string" /etc/some-file.cfg > /dev/null 2>&1
-#
-#   if [[ "$result" -eq 0 ]]; then
-#       echo "some-string was found"
-#   else
-#       echo "some-string was not found"
-#   fi
-#
-# Returns nothing.
-strict::run() {
-    local dest restoreErrors result
-
-    dest=${1-}
-    shift
-
-    #: Gathering current settings and traps for ERR
-    #: so we can restore them later. Only -e and -E are changed. $- can
-    #: also hold flags that "set" refuses, such as "c" from "bash -c",
-    #: "s" and "i", so it can not be passed to "set" as-is.
-    restoreErrors=$(trap -p ERR)
-
-    case "$-" in
-        *E*)
-            restoreErrors="set -E;$restoreErrors"
-            ;;
-    esac
-
-    case "$-" in
-        *e*)
-            restoreErrors="set -e;$restoreErrors"
-            ;;
-    esac
-
-    # Disabling errors only for the area around this subshell.  For once,
-    # we don't want it to exit if the subshell fails and we don't
-    # want it logging a stack trace just for this line.  We do,
-    # however, want strict mode enabled inside the subshell.
-    set +eE
-    trap - ERR
-    (
-        # Can't seem to find a safe way to pass the tests without using & and
-        # "wait". Open to ideas.
-        eval "$restoreErrors"
-        "$@" &
-        wait "$!" && return $?
-    )
-
-    result=$?
-    eval "$restoreErrors"
-
-    local "$dest" && assign::value "$dest" "$result"
-}
-bpm_include_array=$0
-#!/usr/bin/env bash
-
-# bpm is found on PATH at runtime, so ShellCheck can not follow it.
-# shellcheck disable=SC1091
-bpm::include assign
-bpm::include strict
-
-
-# Determines if a value is in an array.
-#
-# $1    - The value to seek in the array.
-# $2-$@ - Array elements.
-#
-# Examples
-#
-#   local index list
-#
-#   list=(one two three "four four")
-#
-#   if array::contains one "${list[@]}"; then
-#       # This one works
-#       echo "one is found"
-#   fi
-#
-#   if array::contains four "${list[@]}"; then
-#       echo "four should not be found"
-#       echo "'four four' with a space would be found"
-#   fi
-#
-# Returns true (0) if $1 is found in the list of other arguments, false (1)
-# otherwise.
-array::contains() {
-    local check needle
-
-    needle=$1
-    shift 1
-
-    for check in "$@"; do
-        if [[ "$needle" == "$check" ]]; then
-            return 0
-        fi
-    done
-
-    return 1
-}
-
-
-# Run a list of values through a filter. When the filter returns an error,
-# remove that element from the list.
-#
-# $1    - Variable name where the final list will be placed.
-# $2    - Function or command to run. Receives one argument: a single value
-#         from the list.
-# $3-$@ - List of values in the array.
-#
-# Examples
-#
-#   removeAnimals() {
-#       case "$1" in
-#           dog|cat|cow|moose)
-#               # Return failure and the elements will be removed.
-#               return 1
-#               ;;
-#       esac
-#
-#       return 0
-#   }
-#
-#   words=(a dog and a cat chased a cow)
-#   array::filter filtered removeAnimals "${words[@]}"
-#
-#   # Prints "a and a chased a". The special hyphen allows you to print an
-#   # empty array in strict mode.
-#   echo "${filtered[@]-}"
-#
-# Returns nothing. Returns false (1) without assigning anything when the
-# variable name is not a plain variable name.
-array::filter() {
-    local filter result returnCode target
-
-    target=$1
-    shift
-    filter=$1
-    shift
-    result=()
-
-    # Only allow plain variable names. assign::array refuses others too, but
-    # checking first avoids running the filter for nothing.
-    if [[ "$target" != [a-zA-Z_]* || "$target" == *[!a-zA-Z0-9_]* ]]; then
-        return 1
-    fi
-
-    while [[ $# -gt 0 ]]; do
-        strict::run returnCode "$filter" "$1"
-
-        if [[ "$returnCode" -eq 0 ]]; then
-            result[${#result[@]}]=$1
-        fi
-
-        shift
-    done
-
-    # shellcheck disable=SC2068
-    local "$target" && assign::array "$target" ${result[@]+"${result[@]}"}
-}
-
-
-# Check if a value is in an array.  If the value is found, the index within
-# the array is assigned to the destination variable and this returns true.
-# If it is not in the array, nothing is assigned and the function returns
-# an error.
-#
-# $1    - Destination value for storing the index that is found.
-# $2    - The value to seek in the array.
-# $3-$@ - Array elements.
-#
-# The destination variable is only set when the element is found.
-#
-# Examples
-#
-#   local index list
-#
-#   list=(one two three "four four")
-#
-#   if array::indexOf index one "${list[@]}"; then
-#       # This one works
-#       echo "one is found at index $index"
-#   fi
-#
-#   if array::indexOf index four "${list[@]}"; then
-#       echo "four should not be found"
-#       echo "'four four' with a space would be found"
-#       echo "\$index will not be updated"
-#   fi
-#
-# Returns success if $2 is found in the list of other arguments. Returns false
-# (1) without assigning anything when the variable name is not a plain
-# variable name.
-array::indexOf() {
-    local check index needle target
-
-    target=${1-}
-    needle=${2-}
-    shift 2
-    index=0
-
-    # The name is passed to "local" and assigned by reference, where an
-    # array subscript would be evaluated. Only allow plain variable names.
-    if [[ "$target" != [a-zA-Z_]* || "$target" == *[!a-zA-Z0-9_]* ]]; then
-        return 1
-    fi
-
-    for check in "$@"; do
-        if [[ "$needle" == "$check" ]]; then
-            local "$target" && assign::value "$target" "$index"
-
-            return 0
-        fi
-
-        index=$((index + 1))
-    done
-
-    return 1
-}
-
-
-# Join / implode an array
-#
-# $1    - Variable name to receive the joined content
-# $2    - Joiner
-# $3-$@ - Elements to join
-#
-# The joiner is used as-is; "%" and "\" in it have no special meaning.
-#
-# Returns nothing. Returns false (1) without assigning anything when the
-# variable name is not a plain variable name.
-array::join() {
-    local format joiner result target
-
-    target=${1-}
-    joiner=${2-}
-    shift
-    shift
-
-    # The name is passed to "local" and assigned by reference, where an
-    # array subscript would be evaluated. Only allow plain variable names.
-    if [[ "$target" != [a-zA-Z_]* || "$target" == *[!a-zA-Z0-9_]* ]]; then
-        return 1
-    fi
-
-    # The joiner becomes part of the printf format, so escape the
-    # characters printf treats specially. "--" stops a joiner starting with
-    # a hyphen from being read as an option.
-    format=${joiner//\\/\\\\}
-    format=${format//%/%%}
-    printf -v result -- "$format%s" "$@"
-    result=${result:${#joiner}}
-
-    local "$target" && assign::value "$target" "$result"
-}
-bpm_include_log=$0
-#!/usr/bin/env bash
-
-# bpm is found on PATH at runtime, so ShellCheck can not follow it.
-# shellcheck disable=SC1091
-# The logging functions run in subshells on purpose and "output" is local to
-# each of them, so ShellCheck's warnings about subshell changes being lost are
-# false positives.
-# shellcheck disable=SC2030,SC2031
-bpm::include array
-bpm::include string
-
-# This logging function helps diagnose errors or provide additional details
-# about what's happening in your scripts.  Use this to log every action that is
-# performed.  Debug output can be enabled by setting the `DEBUG` environment
-# variable.  When enabled, debug output is written to `stderr` and are also
-# passed to `log::toFile` so they could be written to a log file. This also
-# will colorize the output when the `LOG_COLOR` environment variable is set to
-# a non-empty string.
-#
-# $@         - The message to log.  Arguments are joined into one line.
-# $DEBUG     - Controls if logging is enabled and where it's enabled.
-# $LOG_COLOR - When set to non-empty string, ANSI color is enabled.
-#
-# When the DEBUG environment variable is not set, debug is disabled.  If DEBUG
-# is set to `*`, `all` or `true`, this always logs.  In all other cases, DEBUG
-# is assumed to be either a name of a function or a list of function names that
-# should have debug logging enabled.  When FUNCNAME lists one of these
-# functions, logging will happen.  This means you can turn on logging for one
-# function and logging is enabled for that function and for all code that the
-# function will execute, so child functions will also write debug output.
-#
-# Writing to `stderr` is intentional.  This way you can enable debugging and
-# still get valid output captured.
-#
-# Examples
-#
-#   # Forcibly disable all logging.
-#   DEBUG= ./thing
-#
-#   # Enable all debugging (two methods).
-#   DEBUG=true ./thing
-#   DEBUG="*" ./thing
-#
-#   # Enable logging for a function named "doMagic".
-#   DEBUG=doMagic ./thing
-#
-#   # Enable logging for the functions "rainbow", "pony" and "unicorn".
-#   DEBUG="rainbow pony unicorn" ./thing
-#
-#   # Enable debug logging for all subsequent commands.
-#   export DEBUG=true
-#   ./thing1
-#   ./thing2
-#
-# Returns nothing.
-log::debug() {
-    # Do not log unless DEBUG environment variable is set.
-    [[ -z "${DEBUG-}" ]] || (
-        set +x
-        # Disable debug in this function.  Note: this function uses a subshell!
-
-        local content list name output
-
-        array::join content " " "$@" || return $?
-        string::prefixLines output "DEBUG: " "$content" || return $?
-
-        if [[ -n "${LOG_COLOR-}" ]]; then
-            output=$'\E[90;1m'"$output"$'\E[0m'
-        fi
-
-        # Check if debugging is enabled for everything
-        if [[ "$DEBUG" == "*" ]] || [[ "$DEBUG" == "all" ]] || [[ "$DEBUG" == "true" ]]; then
-            log::toFile "DEBUG" "$content" || return $?
-            echo "$output" >&2
-
-            return
-        fi
-
-        #: Here is the more complex checking if any value in the DEBUG variable
-        #: is in the FUNCNAME array.
-        list="$DEBUG"
-
-        while [[ -n "$list" ]]; do
-            name=${list%% *}
-            list=${list#* }
-
-            if [[ "$list" == "$name" ]]; then
-                list=""
-            fi
-
-            if [[ -n "$name" ]] && [[ ${#FUNCNAME[@]} -gt 0 ]]; then
-                if array::contains "$name" "${FUNCNAME[@]}"; then
-                    log::toFile "DEBUG" "$content" || return $?
-                    echo "$output" >&2
-
-                    return
-                fi
-            fi
-        done
-    )
-}
-
-
-# Logging function for errors.  Use this to log error messages right before you
-# exit the program or return a failure.  All messages are written to `stderr`.
-# Log messages are also passed to the `log::toFile` function to be logged to a
-# file.  (See `log::toFile` for information about log files.) This also
-# will colorize the output when the `LOG_COLOR` environment variable is set to
-# a non-empty string.
-#
-# $@         - The message to log.  Arguments are joined into one line.
-# $LOG_COLOR - Colorizes output when set to a non-empty string.
-#
-# Examples
-#
-#    log::error "Could not find some vital thing"
-#
-#    exit 1
-#
-# Returns nothing.
-log::error() {
-    (
-        set +x
-        # Disable debug in this function.  Note: this function uses a subshell!
-
-        local content output
-
-        array::join content " " "$@" || return $?
-        log::toFile "ERROR" "$content" || return $?
-        string::prefixLines output "ERROR: " "$content" || return $?
-
-        if [[ -n "${LOG_COLOR-}" ]]; then
-            output=$'\E[41;37;1m'"$output"$'\E[0m'
-        fi
-
-        echo "$output" >&2
-    )
-}
-
-
-# Writes an informational message to the logging system.  Informational
-# messages are written to `stdout` unless `$LOG_QUIET` is set to a non-empty
-# value.  The message is also sent to `log::toFile` for possible output to a
-# log file.  See `log::toFile` for information regarding logfiles.  When
-# `$LOG_COLOR` is set to a non-empty string, the output is also colorized.
-#
-# $@          - The message to write.  Arguments are joined into one line.
-# $LOG_COLOR  - When set to a non-empty value, the output is colorized.
-# $LOG_QUIET  - When set to a non-empty value, the output is suppressed.
-#
-# Returns nothing.
-log::info() {
-    (
-        set +x
-        # Disable debug in this function.  Note: this function uses a subshell!
-
-        local content output
-
-        array::join content " " "$@" || return $?
-        log::toFile INFO "$content" || return $?
-
-        if [[ -z "${LOG_QUIET-}" ]]; then
-            string::prefixLines output "INFO: " "$content" || return $?
-
-            if [[ -n "${LOG_COLOR-}" ]]; then
-                output=$'\E[32m'"$output"$'\E[0m'
-            fi
-
-            echo "$output"
-        fi
-    )
-}
-
-
-# Write a log message to a file or to a logging system.  Used by `log::debug`,
-# `log::info`, `log::warn` and `log::error`.  Should not be used directly.
-#
-# $1       - Log level. One of ERROR WARN INFO DEBUG.
-# $2       - The message to write.
-# $LOGFILE - Destination for log messages.
-#
-# Uses the environment variable `$LOGFILE` to determine where to log
-# messages.  Will write a timestamped message to that file, creating the file
-# if necessary.
-#
-# If `$LOGFILE` starts with "syslog:", this will use the `logger` command to
-# write a line to syslogd.  The facility defaults to user, but you can use any
-# facility; for example you can use the mail facility by setting
-# `LOGFILE="syslog:mail"`.  Additionally you can set the tag by adding a
-# second ":" followed by the desired tag; for example you can set the tag to
-# myapp by setting `LOGFILE="syslog::myapp"`.
-#
-# Otherwise, `$LOGFILE` should be set to a filename.  Messages are
-# prefixed with a timestamp.
-#
-# Examples
-#
-#   # Send output to /var/log/messages
-#   LOGFILE=/var/log/messages ./your-command
-#
-#   # Send messages to /var/log/syslog using the daemon facility
-#   LOGFILE=syslog:daemon ./my-background-thing
-#
-#   # Send messages to syslog using the "user" facility (default) and
-#   # tagging them with "awesome"
-#   LOGFILE=syslog::awesome
-#
-# Returns nothing.
-log::toFile() {
-    local facility logLevel loggerCmd output priority tag timestamp
-
-    logLevel=$1
-
-    if [[ -z "${LOGFILE-}" ]]; then
-        return
-    fi
-
-    if [[ "${LOGFILE:0:7}" == "syslog:" ]]; then
-        facility=${LOGFILE:7}
-        tag=${facility#*:}
-
-        if [[ "$facility" == "$tag" ]]; then
-            tag=""
-        fi
-
-        facility=${facility%%:*}
-
-        if [[ -z "$facility" ]]; then
-            facility="user"
-        fi
-
-        case "$logLevel" in
-            ERROR)
-                priority="err"
-                ;;
-
-            WARN)
-                priority="warning"
-                ;;
-
-            INFO)
-                priority="info"
-                ;;
-
-            DEBUG)
-                priority="debug"
-                ;;
-        esac
-
-        loggerCmd=(logger -p "$facility"."$priority") || return $?
-
-        if [[ -n "$tag" ]]; then
-            loggerCmd[${#loggerCmd[@]}]=-t
-            loggerCmd[${#loggerCmd[@]}]=$tag
-        fi
-
-        loggerCmd[${#loggerCmd[@]}]=--
-        loggerCmd[${#loggerCmd[@]}]=$2
-        "${loggerCmd[@]}"
-    elif [[ -n "${LOGFILE-}" ]]; then
-        # Older BSD and macOS versions of date do not support -I.
-        timestamp=$(date -Iseconds 2> /dev/null) || timestamp=$(date +%Y-%m-%dT%H:%M:%S%z) || return $?
-        string::prefixLines output "$timestamp $logLevel: " "$2" || return $?
-        echo "$output" >> "$LOGFILE"
-    fi
-}
-
-
-# Logging for warnings, such as when problems are detected and they aren't
-# severe enough to warrant an error and termination of the function.  Warning
-# messages are always written to `stderr`.  See `log::toFile` for information
-# about writing log messages to files.  This also colorizes the output when
-# `$LOG_COLOR` is set to a non-empty value.
-#
-# $@         - The text to log.  Arguments are appended into a single line.
-# $LOG_COLOR - When set to a non-empty string the output is colorized.
-#
-# Examples
-#
-#   if [[ -f /some/file ]]; then
-#       log::warn "File exists when it should not."
-#       rm /some/file
-#   fi
-#
-# Returns nothing.
-log::warn() {
-    (
-        set +x
-        # Disable debug in this function.  Note: this function uses a subshell!
-
-        local content output
-
-        array::join content " " "$@" || return $?
-        log::toFile "WARN" "$content" || return $?
-        string::prefixLines output "WARN: " "$content" || return $?
-
-        if [[ -n "${LOG_COLOR-}" ]]; then
-            output=$'\E[33;1m'"$output"$'\E[0m'
-        fi
-
-        echo "$output" >&2
-    )
-}
-bpm_include_path=$0
-#!/usr/bin/env bash
-
-# bpm is found on PATH at runtime, so ShellCheck can not follow it.
-# shellcheck disable=SC1091
-bpm::include assign
-bpm::include log
-
-
-# Resolves a directory. If you are given a relative path, this turns it into
-# an absolute path.
-#
-# $1 - Destination variable name.
-# $2 - Path to resolve.
-# $3 - Path to resolve against (defaults to current directory).
-#
-# The path is resolved the same way `cd` resolves it, so symbolic links in the
-# path are kept and `..` removes the previous path component. `$CDPATH` is not
-# used. The current directory and `$OLDPWD` are left unchanged.
-#
-# Returns true (0) when everything works. Returns false (1) when the directory
-# does not exist (thus it can't be resolved), when the destination is not a
-# plain variable name, or when the current directory can not be restored.
-# Returns false (2) when the path to resolve against does not exist.
-path::absoluteDir() {
-    local CDPATH OLDPWD oldDir result target
-
-    # The name is passed to "local" and assigned by reference, where an
-    # array subscript would be evaluated. Only allow plain variable names.
-    if [[ "${1-}" != [a-zA-Z_]* || "${1-}" == *[!a-zA-Z0-9_]* ]]; then
-        return 1
-    fi
-
-    # CDPATH would make "cd" pick other directories and write to stdout.
-    # OLDPWD is local so the caller's value is not changed by "cd".
-    CDPATH=
-    oldDir=$PWD
-
-    # A leading "-" would make "cd" treat the path as an option, or as
-    # $OLDPWD when it is only "-", so these paths get a "./" prefix.
-    if [[ -n "${3-}" ]]; then
-        target=$3
-
-        if [[ "$target" == -* ]]; then
-            target=./$target
-        fi
-
-        cd "$target" 2> /dev/null || return 2
-    fi
-
-    target=${2-}
-
-    if [[ "$target" == -* ]]; then
-        target=./$target
-    fi
-
-    if ! cd "$target" 2> /dev/null; then
-        cd "$oldDir" 2> /dev/null || return 1
-
-        return 1
-    fi
-
-    result=$PWD
-    cd "$oldDir" 2> /dev/null || return 1
-
-    local "$1" && assign::value "$1" "$result"
-}
-
-
-# Resolves a file. If you are given a relative path, this turns it into
-# an absolute path.
-#
-# $1 - Destination variable name.
-# $2 - File path to resolve.
-# $3 - Path to resolve against (defaults to current directory).
-#
-# Only the directory part of the path needs to exist. Trailing slashes are
-# removed, so `some/dir/` is resolved like `some/dir`.
-#
-# Returns true (0) when everything works. Returns false (1) when the
-# destination is not a plain variable name. Returns error codes from
-# path::absoluteDir when there are problems.
-path::absoluteFile() {
-    local fileDir name result
-
-    # The name is passed to "local" and assigned by reference, where an
-    # array subscript would be evaluated. Only allow plain variable names.
-    if [[ "${1-}" != [a-zA-Z_]* || "${1-}" == *[!a-zA-Z0-9_]* ]]; then
-        return 1
-    fi
-
-    name=${2-}
-
-    while [[ "$name" == */ && "$name" != / ]]; do
-        name=${name%/}
-    done
-
-    path::dirname fileDir "$name"
-    path::absoluteDir result "$fileDir" ${3+"$3"} || return $?
-    result=${result%/}
-    name=${name##*/}
-
-    if [[ -z "$name" ]]; then
-        # The path was "/" or empty.
-        local "$1" && assign::value "$1" "${result:-/}"
-
-        return
-    fi
-
-    local "$1" && assign::value "$1" "$result/$name"
-}
-
-
-# Equivalent to calling `dirname` but does not make a subshell, so this is
-# roughly twice as fast.
-#
-# $1 - Destination variable name. This is set to the parent folder.
-# $2 - Filename or directory name.
-#
-# Examples
-#
-#   path::dirname dest a/file/somewhere
-#   echo "$dest"   # "a/file"
-#
-#   path::dirname dest ./filename
-#   echo "$dest"   # "."
-#
-#   path::dirname dest filename
-#   echo "$dest"   # "."
-#
-#   path::dirname dest some/dir/
-#   echo "$dest"   # "some"
-#
-#   path::dirname dest dir/
-#   echo "$dest"   # "."
-#
-# Returns true (0). Returns false (1) without assigning anything when the
-# destination is not a plain variable name.
-path::dirname() {
-    local p
-
-    # The name is passed to "local" and assigned by reference, where an
-    # array subscript would be evaluated. Only allow plain variable names.
-    if [[ "${1-}" != [a-zA-Z_]* || "${1-}" == *[!a-zA-Z0-9_]* ]]; then
-        return 1
-    fi
-
-    p=${2-}
-
-    # Remove trailing slashes, then the last component, then the slashes
-    # before it, the same way as dirname.
-    while [[ "$p" == */ && "$p" != / ]]; do
-        p=${p%/}
-    done
-
-    if [[ "$p" != */* ]]; then
-        local "$1" && assign::value "$1" "."
-
-        return
-    fi
-
-    p=${p%/*}
-
-    while [[ "$p" == */ ]]; do
-        p=${p%/}
-    done
-
-    local "$1" && assign::value "$1" "${p:-/}"
-}
-
-
-# Performs a single test for a target in the current directory or any parent.
-# When found, supplies the location of the target to the destination variable
-# name. The location will be root-relative (you'll see `/folder/dir/bpm.ini`
-# instead of `../bpm.ini`).
-#
-# $1 - Destination variable name.
-# $2 - The type of test to perform, such as `-f` or `-d`. Any unary file test
-#      that `test` supports can be used.
-# $3 - The target that you are testing.
-#
-# Examples:
-#
-#   # Search for a bpm.ini file in the current folder or any parent.
-#   if ! path::findParentContaining result -f bpm.ini; then
-#       echo "Sorry, did not find the file" >&2
-#   else
-#       echo "Full path: $result"
-#   fi
-#
-#   # Search for a particular library
-#   path::findParentContaining result -d bpm-modules/is
-#
-# Returns true (0) if the target was found. Returns false (1) when it was not
-# found or when the destination is not a plain variable name.
-path::findParentContaining() {
-    local dir
-
-    # The name is passed to "local" and assigned by reference, where an
-    # array subscript would be evaluated. Only allow plain variable names.
-    if [[ "${1-}" != [a-zA-Z_]* || "${1-}" == *[!a-zA-Z0-9_]* ]]; then
-        return 1
-    fi
-
-    # Remove the trailing slash when in the root folder.
-    dir=${PWD%/}
-
-    # Scan the current folder and parent folders for the target.
-    while true; do
-        # "test" gets the operator and the path as separate arguments, so
-        # nothing in the path is evaluated as code.
-        if test "$2" "$dir/$3"; then
-            log::debug "Found target $2: $dir/$3"
-            local "$1" && assign::value "$1" "$dir/$3"
-
-            return 0
-        fi
-
-        if [[ -z "$dir" ]]; then
-            log::debug "Did not find target $2: $3"
-
-            return 1
-        fi
-
-        log::debug "Target $2 not found in folder: $dir"
-        dir=${dir%/*}
-    done
-}
-bpm_include_ini=$0
+# --- bpm bundle: ini 1.2.1, libini ---
+bpm_include_ini=bundled
 #!/usr/bin/env bash
 
 # bpm is found on PATH at runtime, so ShellCheck can not follow it.
@@ -4899,6 +4498,674 @@ ini::toString() {
 
     local "$1" && assign::value "$1" "$result"
 }
+
+# --- bpm bundle: log 1.0.1, liblog ---
+bpm_include_log=bundled
+#!/usr/bin/env bash
+
+# bpm is found on PATH at runtime, so ShellCheck can not follow it.
+# shellcheck disable=SC1091
+# The logging functions run in subshells on purpose and "output" is local to
+# each of them, so ShellCheck's warnings about subshell changes being lost are
+# false positives.
+# shellcheck disable=SC2030,SC2031
+bpm::include array
+bpm::include string
+
+# This logging function helps diagnose errors or provide additional details
+# about what's happening in your scripts.  Use this to log every action that is
+# performed.  Debug output can be enabled by setting the `DEBUG` environment
+# variable.  When enabled, debug output is written to `stderr` and are also
+# passed to `log::toFile` so they could be written to a log file. This also
+# will colorize the output when the `LOG_COLOR` environment variable is set to
+# a non-empty string.
+#
+# $@         - The message to log.  Arguments are joined into one line.
+# $DEBUG     - Controls if logging is enabled and where it's enabled.
+# $LOG_COLOR - When set to non-empty string, ANSI color is enabled.
+#
+# When the DEBUG environment variable is not set, debug is disabled.  If DEBUG
+# is set to `*`, `all` or `true`, this always logs.  In all other cases, DEBUG
+# is assumed to be either a name of a function or a list of function names that
+# should have debug logging enabled.  When FUNCNAME lists one of these
+# functions, logging will happen.  This means you can turn on logging for one
+# function and logging is enabled for that function and for all code that the
+# function will execute, so child functions will also write debug output.
+#
+# Writing to `stderr` is intentional.  This way you can enable debugging and
+# still get valid output captured.
+#
+# Examples
+#
+#   # Forcibly disable all logging.
+#   DEBUG= ./thing
+#
+#   # Enable all debugging (two methods).
+#   DEBUG=true ./thing
+#   DEBUG="*" ./thing
+#
+#   # Enable logging for a function named "doMagic".
+#   DEBUG=doMagic ./thing
+#
+#   # Enable logging for the functions "rainbow", "pony" and "unicorn".
+#   DEBUG="rainbow pony unicorn" ./thing
+#
+#   # Enable debug logging for all subsequent commands.
+#   export DEBUG=true
+#   ./thing1
+#   ./thing2
+#
+# Returns nothing.
+log::debug() {
+    # Do not log unless DEBUG environment variable is set.
+    [[ -z "${DEBUG-}" ]] || (
+        set +x
+        # Disable debug in this function.  Note: this function uses a subshell!
+
+        local content list name output
+
+        array::join content " " "$@" || return $?
+        string::prefixLines output "DEBUG: " "$content" || return $?
+
+        if [[ -n "${LOG_COLOR-}" ]]; then
+            output=$'\E[90;1m'"$output"$'\E[0m'
+        fi
+
+        # Check if debugging is enabled for everything
+        if [[ "$DEBUG" == "*" ]] || [[ "$DEBUG" == "all" ]] || [[ "$DEBUG" == "true" ]]; then
+            log::toFile "DEBUG" "$content" || return $?
+            echo "$output" >&2
+
+            return
+        fi
+
+        #: Here is the more complex checking if any value in the DEBUG variable
+        #: is in the FUNCNAME array.
+        list="$DEBUG"
+
+        while [[ -n "$list" ]]; do
+            name=${list%% *}
+            list=${list#* }
+
+            if [[ "$list" == "$name" ]]; then
+                list=""
+            fi
+
+            if [[ -n "$name" ]] && [[ ${#FUNCNAME[@]} -gt 0 ]]; then
+                if array::contains "$name" "${FUNCNAME[@]}"; then
+                    log::toFile "DEBUG" "$content" || return $?
+                    echo "$output" >&2
+
+                    return
+                fi
+            fi
+        done
+    )
+}
+
+
+# Logging function for errors.  Use this to log error messages right before you
+# exit the program or return a failure.  All messages are written to `stderr`.
+# Log messages are also passed to the `log::toFile` function to be logged to a
+# file.  (See `log::toFile` for information about log files.) This also
+# will colorize the output when the `LOG_COLOR` environment variable is set to
+# a non-empty string.
+#
+# $@         - The message to log.  Arguments are joined into one line.
+# $LOG_COLOR - Colorizes output when set to a non-empty string.
+#
+# Examples
+#
+#    log::error "Could not find some vital thing"
+#
+#    exit 1
+#
+# Returns nothing.
+log::error() {
+    (
+        set +x
+        # Disable debug in this function.  Note: this function uses a subshell!
+
+        local content output
+
+        array::join content " " "$@" || return $?
+        log::toFile "ERROR" "$content" || return $?
+        string::prefixLines output "ERROR: " "$content" || return $?
+
+        if [[ -n "${LOG_COLOR-}" ]]; then
+            output=$'\E[41;37;1m'"$output"$'\E[0m'
+        fi
+
+        echo "$output" >&2
+    )
+}
+
+
+# Writes an informational message to the logging system.  Informational
+# messages are written to `stdout` unless `$LOG_QUIET` is set to a non-empty
+# value.  The message is also sent to `log::toFile` for possible output to a
+# log file.  See `log::toFile` for information regarding logfiles.  When
+# `$LOG_COLOR` is set to a non-empty string, the output is also colorized.
+#
+# $@          - The message to write.  Arguments are joined into one line.
+# $LOG_COLOR  - When set to a non-empty value, the output is colorized.
+# $LOG_QUIET  - When set to a non-empty value, the output is suppressed.
+#
+# Returns nothing.
+log::info() {
+    (
+        set +x
+        # Disable debug in this function.  Note: this function uses a subshell!
+
+        local content output
+
+        array::join content " " "$@" || return $?
+        log::toFile INFO "$content" || return $?
+
+        if [[ -z "${LOG_QUIET-}" ]]; then
+            string::prefixLines output "INFO: " "$content" || return $?
+
+            if [[ -n "${LOG_COLOR-}" ]]; then
+                output=$'\E[32m'"$output"$'\E[0m'
+            fi
+
+            echo "$output"
+        fi
+    )
+}
+
+
+# Write a log message to a file or to a logging system.  Used by `log::debug`,
+# `log::info`, `log::warn` and `log::error`.  Should not be used directly.
+#
+# $1       - Log level. One of ERROR WARN INFO DEBUG.
+# $2       - The message to write.
+# $LOGFILE - Destination for log messages.
+#
+# Uses the environment variable `$LOGFILE` to determine where to log
+# messages.  Will write a timestamped message to that file, creating the file
+# if necessary.
+#
+# If `$LOGFILE` starts with "syslog:", this will use the `logger` command to
+# write a line to syslogd.  The facility defaults to user, but you can use any
+# facility; for example you can use the mail facility by setting
+# `LOGFILE="syslog:mail"`.  Additionally you can set the tag by adding a
+# second ":" followed by the desired tag; for example you can set the tag to
+# myapp by setting `LOGFILE="syslog::myapp"`.
+#
+# Otherwise, `$LOGFILE` should be set to a filename.  Messages are
+# prefixed with a timestamp.
+#
+# Examples
+#
+#   # Send output to /var/log/messages
+#   LOGFILE=/var/log/messages ./your-command
+#
+#   # Send messages to /var/log/syslog using the daemon facility
+#   LOGFILE=syslog:daemon ./my-background-thing
+#
+#   # Send messages to syslog using the "user" facility (default) and
+#   # tagging them with "awesome"
+#   LOGFILE=syslog::awesome
+#
+# Returns nothing.
+log::toFile() {
+    local facility logLevel loggerCmd output priority tag timestamp
+
+    logLevel=$1
+
+    if [[ -z "${LOGFILE-}" ]]; then
+        return
+    fi
+
+    if [[ "${LOGFILE:0:7}" == "syslog:" ]]; then
+        facility=${LOGFILE:7}
+        tag=${facility#*:}
+
+        if [[ "$facility" == "$tag" ]]; then
+            tag=""
+        fi
+
+        facility=${facility%%:*}
+
+        if [[ -z "$facility" ]]; then
+            facility="user"
+        fi
+
+        case "$logLevel" in
+            ERROR)
+                priority="err"
+                ;;
+
+            WARN)
+                priority="warning"
+                ;;
+
+            INFO)
+                priority="info"
+                ;;
+
+            DEBUG)
+                priority="debug"
+                ;;
+        esac
+
+        loggerCmd=(logger -p "$facility"."$priority") || return $?
+
+        if [[ -n "$tag" ]]; then
+            loggerCmd[${#loggerCmd[@]}]=-t
+            loggerCmd[${#loggerCmd[@]}]=$tag
+        fi
+
+        loggerCmd[${#loggerCmd[@]}]=--
+        loggerCmd[${#loggerCmd[@]}]=$2
+        "${loggerCmd[@]}"
+    elif [[ -n "${LOGFILE-}" ]]; then
+        # Older BSD and macOS versions of date do not support -I.
+        timestamp=$(date -Iseconds 2> /dev/null) || timestamp=$(date +%Y-%m-%dT%H:%M:%S%z) || return $?
+        string::prefixLines output "$timestamp $logLevel: " "$2" || return $?
+        echo "$output" >> "$LOGFILE"
+    fi
+}
+
+
+# Logging for warnings, such as when problems are detected and they aren't
+# severe enough to warrant an error and termination of the function.  Warning
+# messages are always written to `stderr`.  See `log::toFile` for information
+# about writing log messages to files.  This also colorizes the output when
+# `$LOG_COLOR` is set to a non-empty value.
+#
+# $@         - The text to log.  Arguments are appended into a single line.
+# $LOG_COLOR - When set to a non-empty string the output is colorized.
+#
+# Examples
+#
+#   if [[ -f /some/file ]]; then
+#       log::warn "File exists when it should not."
+#       rm /some/file
+#   fi
+#
+# Returns nothing.
+log::warn() {
+    (
+        set +x
+        # Disable debug in this function.  Note: this function uses a subshell!
+
+        local content output
+
+        array::join content " " "$@" || return $?
+        log::toFile "WARN" "$content" || return $?
+        string::prefixLines output "WARN: " "$content" || return $?
+
+        if [[ -n "${LOG_COLOR-}" ]]; then
+            output=$'\E[33;1m'"$output"$'\E[0m'
+        fi
+
+        echo "$output" >&2
+    )
+}
+
+# --- bpm bundle: path 1.0.1, libpath ---
+bpm_include_path=bundled
+#!/usr/bin/env bash
+
+# bpm is found on PATH at runtime, so ShellCheck can not follow it.
+# shellcheck disable=SC1091
+bpm::include assign
+bpm::include log
+
+
+# Resolves a directory. If you are given a relative path, this turns it into
+# an absolute path.
+#
+# $1 - Destination variable name.
+# $2 - Path to resolve.
+# $3 - Path to resolve against (defaults to current directory).
+#
+# The path is resolved the same way `cd` resolves it, so symbolic links in the
+# path are kept and `..` removes the previous path component. `$CDPATH` is not
+# used. The current directory and `$OLDPWD` are left unchanged.
+#
+# Returns true (0) when everything works. Returns false (1) when the directory
+# does not exist (thus it can't be resolved), when the destination is not a
+# plain variable name, or when the current directory can not be restored.
+# Returns false (2) when the path to resolve against does not exist.
+path::absoluteDir() {
+    local CDPATH OLDPWD oldDir result target
+
+    # The name is passed to "local" and assigned by reference, where an
+    # array subscript would be evaluated. Only allow plain variable names.
+    if [[ "${1-}" != [a-zA-Z_]* || "${1-}" == *[!a-zA-Z0-9_]* ]]; then
+        return 1
+    fi
+
+    # CDPATH would make "cd" pick other directories and write to stdout.
+    # OLDPWD is local so the caller's value is not changed by "cd".
+    CDPATH=
+    oldDir=$PWD
+
+    # A leading "-" would make "cd" treat the path as an option, or as
+    # $OLDPWD when it is only "-", so these paths get a "./" prefix.
+    if [[ -n "${3-}" ]]; then
+        target=$3
+
+        if [[ "$target" == -* ]]; then
+            target=./$target
+        fi
+
+        cd "$target" 2> /dev/null || return 2
+    fi
+
+    target=${2-}
+
+    if [[ "$target" == -* ]]; then
+        target=./$target
+    fi
+
+    if ! cd "$target" 2> /dev/null; then
+        cd "$oldDir" 2> /dev/null || return 1
+
+        return 1
+    fi
+
+    result=$PWD
+    cd "$oldDir" 2> /dev/null || return 1
+
+    local "$1" && assign::value "$1" "$result"
+}
+
+
+# Resolves a file. If you are given a relative path, this turns it into
+# an absolute path.
+#
+# $1 - Destination variable name.
+# $2 - File path to resolve.
+# $3 - Path to resolve against (defaults to current directory).
+#
+# Only the directory part of the path needs to exist. Trailing slashes are
+# removed, so `some/dir/` is resolved like `some/dir`.
+#
+# Returns true (0) when everything works. Returns false (1) when the
+# destination is not a plain variable name. Returns error codes from
+# path::absoluteDir when there are problems.
+path::absoluteFile() {
+    local fileDir name result
+
+    # The name is passed to "local" and assigned by reference, where an
+    # array subscript would be evaluated. Only allow plain variable names.
+    if [[ "${1-}" != [a-zA-Z_]* || "${1-}" == *[!a-zA-Z0-9_]* ]]; then
+        return 1
+    fi
+
+    name=${2-}
+
+    while [[ "$name" == */ && "$name" != / ]]; do
+        name=${name%/}
+    done
+
+    path::dirname fileDir "$name"
+    path::absoluteDir result "$fileDir" ${3+"$3"} || return $?
+    result=${result%/}
+    name=${name##*/}
+
+    if [[ -z "$name" ]]; then
+        # The path was "/" or empty.
+        local "$1" && assign::value "$1" "${result:-/}"
+
+        return
+    fi
+
+    local "$1" && assign::value "$1" "$result/$name"
+}
+
+
+# Equivalent to calling `dirname` but does not make a subshell, so this is
+# roughly twice as fast.
+#
+# $1 - Destination variable name. This is set to the parent folder.
+# $2 - Filename or directory name.
+#
+# Examples
+#
+#   path::dirname dest a/file/somewhere
+#   echo "$dest"   # "a/file"
+#
+#   path::dirname dest ./filename
+#   echo "$dest"   # "."
+#
+#   path::dirname dest filename
+#   echo "$dest"   # "."
+#
+#   path::dirname dest some/dir/
+#   echo "$dest"   # "some"
+#
+#   path::dirname dest dir/
+#   echo "$dest"   # "."
+#
+# Returns true (0). Returns false (1) without assigning anything when the
+# destination is not a plain variable name.
+path::dirname() {
+    local p
+
+    # The name is passed to "local" and assigned by reference, where an
+    # array subscript would be evaluated. Only allow plain variable names.
+    if [[ "${1-}" != [a-zA-Z_]* || "${1-}" == *[!a-zA-Z0-9_]* ]]; then
+        return 1
+    fi
+
+    p=${2-}
+
+    # Remove trailing slashes, then the last component, then the slashes
+    # before it, the same way as dirname.
+    while [[ "$p" == */ && "$p" != / ]]; do
+        p=${p%/}
+    done
+
+    if [[ "$p" != */* ]]; then
+        local "$1" && assign::value "$1" "."
+
+        return
+    fi
+
+    p=${p%/*}
+
+    while [[ "$p" == */ ]]; do
+        p=${p%/}
+    done
+
+    local "$1" && assign::value "$1" "${p:-/}"
+}
+
+
+# Performs a single test for a target in the current directory or any parent.
+# When found, supplies the location of the target to the destination variable
+# name. The location will be root-relative (you'll see `/folder/dir/bpm.ini`
+# instead of `../bpm.ini`).
+#
+# $1 - Destination variable name.
+# $2 - The type of test to perform, such as `-f` or `-d`. Any unary file test
+#      that `test` supports can be used.
+# $3 - The target that you are testing.
+#
+# Examples:
+#
+#   # Search for a bpm.ini file in the current folder or any parent.
+#   if ! path::findParentContaining result -f bpm.ini; then
+#       echo "Sorry, did not find the file" >&2
+#   else
+#       echo "Full path: $result"
+#   fi
+#
+#   # Search for a particular library
+#   path::findParentContaining result -d bpm-modules/is
+#
+# Returns true (0) if the target was found. Returns false (1) when it was not
+# found or when the destination is not a plain variable name.
+path::findParentContaining() {
+    local dir
+
+    # The name is passed to "local" and assigned by reference, where an
+    # array subscript would be evaluated. Only allow plain variable names.
+    if [[ "${1-}" != [a-zA-Z_]* || "${1-}" == *[!a-zA-Z0-9_]* ]]; then
+        return 1
+    fi
+
+    # Remove the trailing slash when in the root folder.
+    dir=${PWD%/}
+
+    # Scan the current folder and parent folders for the target.
+    while true; do
+        # "test" gets the operator and the path as separate arguments, so
+        # nothing in the path is evaluated as code.
+        if test "$2" "$dir/$3"; then
+            log::debug "Found target $2: $dir/$3"
+            local "$1" && assign::value "$1" "$dir/$3"
+
+            return 0
+        fi
+
+        if [[ -z "$dir" ]]; then
+            log::debug "Did not find target $2: $3"
+
+            return 1
+        fi
+
+        log::debug "Target $2 not found in folder: $dir"
+        dir=${dir%/*}
+    done
+}
+
+# --- bpm bundle: end of bundled libraries ---
+
+# The bundle's bpm::include only knows the bundled libraries. Load the real
+# one again, so commands that "bpm run" evaluates in this shell can still
+# include installed libraries, as they could before bpm 1.2.0.
+# Includes a library that was installed via `bpm install`.
+#
+# $1 - Name of library to include.
+#
+# Starting at the current script's folder, this scans all parent folders
+# for a `bpm` directory that contains the include file for the
+# library. If that fails to find a hit, then the user's installed libraries
+# and system installed libraries are checked. System libraries are looked up
+# in `$BPM_GLOBAL_PATH` and then in `/usr/lib/bpm`, which is where
+# `bpm install --global` puts them.
+#
+# Returns true (0) if the library loaded successfully. Returns 1 when unable
+# to locate the library, when the library doesn't `source` without errors, or
+# when the name has characters other than letters, numbers, `_` and `-`.
+# Returns 2 if no module name is specified.
+bpm::include() {
+    local cachedVarName dir oldPwd
+
+    if [[ -z "${1-}" ]]; then
+        echo "No module name specified." >&2
+
+        return 2
+    fi
+
+    # The name becomes part of a variable name and of file paths.
+    if [[ "$1" == *[!a-zA-Z0-9_-]* ]]; then
+        echo "Invalid module name: $1" >&2
+
+        return 1
+    fi
+
+    cachedVarName="bpm_include_$1"
+    cachedVarName=${cachedVarName//-/_}
+
+    if [[ -n "${!cachedVarName-}" ]]; then
+        # Already loaded
+        return 0
+    fi
+
+    # This next block is equivalent to shelling out to call `dirname`, but
+    # is roughly twice as fast. It changes things like "file" into ".", but
+    # anything with paths ("./file", "../file", "/dir/file") have the last
+    # slash removed as well as everything afterwards.
+    #
+    # Do not use path::dirname because that library hasn't been loaded yet.
+    dir=${BASH_SOURCE[1]}
+
+    if [[ "$dir" == */* ]]; then
+        dir=${dir%/*}
+    else
+        dir=.
+    fi
+
+    # Resolve ".." and similar things into a full path. Much faster than
+    # the alternative: `dir="$(cd "$dir"; pwd)"`
+    # Please pay special attention to the extra slash at the end of $dir.
+    oldPwd=$PWD
+    cd "$dir" || return 1
+    dir="$PWD/"
+    cd "$oldPwd" || return 1
+
+    # Scan every folder and their parents until we're at the root.
+    # This loop is a bit weird because we started with an extra slash added
+    # to $dir. That lets us remove the last element from $dir with each loop
+    # and still scan the root directory when we run out of other parents.
+    while [[ -n "$dir" ]]; do
+        dir=${dir%/*}
+
+        bpm::includeAttempt "$cachedVarName" "$dir/bpm-modules/.include/$1" && return 0
+    done
+
+    # Check in a user's module folder.
+    bpm::includeAttempt "$cachedVarName" ~/.bpm/.include/"$1" && return 0
+
+    # Check for a library on the system.
+    # Could use ${BASH_SOURCE[0]} for the location of bpm if we want to use
+    # a relative path.
+    bpm::includeAttempt "$cachedVarName" "$BPM_GLOBAL_PATH/.include/$1" && return 0
+
+    # Check where `bpm install --global` puts libraries.
+    bpm::includeAttempt "$cachedVarName" "${BPM_GLOBAL_INSTALL_PATH:-/usr/lib/bpm}/.include/$1" && return 0
+
+    echo "BPM include not found: $1" >&2
+
+    return 1
+}
+
+
+# Tries to include a library at a given path. Used strictly by bpm::include
+# to attempt to load a module.
+#
+# $1 - Variable to assign if the library is loaded.
+# $2 - Full path of library to load.
+#
+# Returns true (0) if the library loaded successfully. Returns 1 if the
+# library does not exist. Returns 2 if there was an error during the load
+# of a library.
+bpm::includeAttempt() {
+    [[ -f "$2" ]] || return 1
+
+    # The file to load is only known at run time.
+    # shellcheck disable=SC1090
+    . "$2" || return 2
+
+    printf -v "$1" '%s' "$2"
+}
+
+
+# Determine if the script is being sourced.
+#
+# Examples
+#
+#   mycommand() {
+#       # This function can be sourced or executed as a command.
+#   }
+#
+#   if bpm::isSourced; then
+#       mycommand "$@"
+#   fi
+#
+# Returns true (0) when sourced, false otherwise.
+bpm::isSourced() {
+    [[ "${FUNCNAME[1]-}" == "source" ]]
+}
+
+
 # Sets the PATH environment variable to add the following values, in this
 # order:
 #
@@ -4978,6 +5245,11 @@ bpm() {
     shift
 
     case "$command" in
+        bundle)
+            # shellcheck disable=SC2068
+            bpm::bundle ${@+"$@"}
+            ;;
+
         help)
             # shellcheck disable=SC2068
             bpm::help ${@+"$@"}
@@ -5004,6 +5276,746 @@ bpm() {
             return 2
             ;;
     esac
+}
+
+
+# Bundles a script and the libraries it uses into one file that runs
+# without bpm. See `bpm help bundle`.
+#
+# $@ - Options and the script, from the command line.
+#
+# The project is found by looking for `bpm.ini` in the script's folder and
+# its parents. When the script is `-` it is read from stdin and the search
+# starts in the current folder. Its `[dependencies]` must be installed in the
+# `bpm-modules` folder next to it.
+#
+# Returns true (0) on success. Returns 1 on errors and when `--check` finds
+# that the output file is not up to date.
+bpm::bundle() {
+    local bundleCheck bundleDir bundleEntry bundleIni bundleMode bundleModules bundleOutput bundlePkgs bundleStatus bundleTemp bundleTempEntry bundleUpdate
+
+    bundleCheck=false
+    bundleEntry=""
+    bundleOutput=""
+    bundleUpdate=false
+
+    while [[ "$#" -gt 0 ]]; do
+        case "$1" in
+            --check)
+                bundleCheck=true
+                ;;
+
+            --update)
+                bundleUpdate=true
+                ;;
+
+            -o | --output)
+                if [[ "$#" -lt 2 || -z "$2" ]]; then
+                    log::error "$1 needs a file name."
+
+                    return 1
+                fi
+
+                bundleOutput=$2
+                shift
+                ;;
+
+            --)
+                shift
+                break
+                ;;
+
+            -?*)
+                log::error "Unknown option: $1"
+
+                return 1
+                ;;
+
+            *)
+                break
+                ;;
+        esac
+
+        shift
+    done
+
+    if [[ "$#" -ne 1 ]]; then
+        log::error "Specify one script to bundle. Use 'bpm help bundle' for help."
+
+        return 1
+    fi
+
+    bundleEntry=$1
+
+    if $bundleCheck && [[ -z "$bundleOutput" ]]; then
+        log::error "--check needs the bundle to compare with: -o FILE"
+
+        return 1
+    fi
+
+    # Find the project.
+    if [[ "$bundleEntry" == "-" ]]; then
+        bundleDir=$PWD
+    elif [[ -f "$bundleEntry" ]]; then
+        bpm::bundleDirname bundleDir "$bundleEntry"
+        bundleDir=$(cd "$bundleDir" && pwd) || return 1
+    else
+        log::error "Script not found: $bundleEntry"
+
+        return 1
+    fi
+
+    if ! bundleIni=$(cd "$bundleDir" && bpm::findParentIni bundleIni && echo "$bundleIni"); then
+        log::error "No bpm.ini file found in $bundleDir or its parents."
+
+        return 1
+    fi
+
+    bundleModules="${bundleIni%/*}/bpm-modules"
+    log::debug "Bundle is using INI: $bundleIni"
+
+    if $bundleUpdate; then
+        bpm::bundleUpdate "$bundleIni" "$bundleModules" || return 1
+    fi
+
+    bpm::bundleResolve bundlePkgs "$bundleIni" "$bundleModules" || return 1
+    bpm::bundleCheckIncludes "$bundleModules" "$bundleEntry" ${bundlePkgs[@]+"${bundlePkgs[@]}"}
+
+    # Write to a temporary file. With -o it is next to the output, so it can
+    # be renamed into place and a failure never leaves half a file.
+    if [[ -n "$bundleOutput" ]] && ! $bundleCheck; then
+        bpm::bundleDirname bundleDir "$bundleOutput"
+        bundleTemp=$(mktemp "$bundleDir/.bpm-bundle.XXXXXX") || return 1
+    else
+        bundleTemp=$(mktemp "${TMPDIR:-/tmp}/bpm-bundle.XXXXXX") || return 1
+    fi
+
+    bundleTempEntry=""
+
+    if [[ "$bundleEntry" == "-" ]]; then
+        bundleTempEntry=$(mktemp "${TMPDIR:-/tmp}/bpm-bundle-entry.XXXXXX") || {
+            rm -f "$bundleTemp"
+
+            return 1
+        }
+        cat > "$bundleTempEntry"
+        bundleEntry=$bundleTempEntry
+    fi
+
+    bundleStatus=0
+    bpm::bundleGenerate "$bundleModules" "$bundleEntry" ${bundlePkgs[@]+"${bundlePkgs[@]}"} > "$bundleTemp" || bundleStatus=1
+
+    if [[ -n "$bundleTempEntry" ]]; then
+        rm -f "$bundleTempEntry"
+    fi
+
+    if [[ "$bundleStatus" -ne 0 ]]; then
+        rm -f "$bundleTemp"
+
+        return 1
+    fi
+
+    if $bundleCheck; then
+        if [[ ! -f "$bundleOutput" ]]; then
+            log::error "$bundleOutput does not exist. Run 'bpm bundle' without --check to make it."
+            bundleStatus=1
+        elif ! cmp -s "$bundleOutput" "$bundleTemp"; then
+            log::error "$bundleOutput is out of date. Bundle it again without --check. Differences:"
+            bpm::bundleDiff "$bundleOutput" "$bundleTemp" >&2
+            bundleStatus=1
+        fi
+
+        rm -f "$bundleTemp"
+
+        return "$bundleStatus"
+    fi
+
+    if [[ -z "$bundleOutput" ]]; then
+        cat "$bundleTemp" || bundleStatus=1
+        rm -f "$bundleTemp"
+
+        return "$bundleStatus"
+    fi
+
+    # mktemp makes the file readable only by its owner. Use the usual
+    # permissions for a new program instead.
+    bundleMode=$(umask)
+    printf -v bundleMode '%o' "$((0777 & ~0$bundleMode))"
+
+    if ! chmod "$bundleMode" "$bundleTemp" || ! mv -f "$bundleTemp" "$bundleOutput"; then
+        rm -f "$bundleTemp"
+
+        return 1
+    fi
+}
+
+
+# Warns about `bpm::include NAME` lines in the script or in the bundled
+# libraries when NAME is not bundled. In a bundle those calls fail at run
+# time, so it is better to know now. Only lines that start with
+# `bpm::include` and a literal name are checked.
+#
+# $1 - Modules folder.
+# $2 - Script file, or `-` when it is read from stdin (not checked).
+# $@ - Package names that are bundled.
+#
+# Returns nothing.
+bpm::bundleCheckIncludes() {
+    local checkFile checkFiles checkInclude checkModules checkName checkRe
+
+    checkModules=$1
+    checkFiles=()
+
+    if [[ "$2" != "-" ]]; then
+        checkFiles[0]=$2
+    fi
+
+    shift 2
+
+    for checkName in "$@"; do
+        bpm::bundleIniValue checkInclude "$checkModules/$checkName" package include
+
+        if [[ -n "$checkInclude" && -f "$checkModules/$checkName/$checkInclude" ]]; then
+            checkFiles[${#checkFiles[@]}]="$checkModules/$checkName/$checkInclude"
+        fi
+    done
+
+    checkRe='^[[:space:]]*bpm::include[[:space:]]+[a-zA-Z0-9_-]+'
+
+    for checkFile in ${checkFiles[@]+"${checkFiles[@]}"}; do
+        while read -r _ checkName _; do
+            checkName=${checkName%%[!a-zA-Z0-9_-]*}
+
+            if ! array::contains "$checkName" "$@"; then
+                log::warn "${checkFile##*/} includes $checkName, which is not a dependency in bpm.ini. It will fail when the bundle runs."
+            fi
+        done < <(grep -E -- "$checkRe" "$checkFile" || :)
+    done
+}
+
+
+# Reads the names of the runtime dependencies, the `[dependencies]` section,
+# from a `bpm.ini` file. `[devDependencies]` are not included. Names are
+# returned in lowercase, in the order they are listed.
+#
+# $1 - Target variable for the array of names.
+# $2 - INI file. When the file does not exist the list is empty.
+#
+# Returns true (0) on success. Returns 1 when a name is not a valid package
+# name.
+bpm::bundleDependencies() {
+    local depIniPrefix depKey depKeys depList depName
+
+    depList=()
+
+    if [[ -f "$2" ]]; then
+        ini::prefix depIniPrefix
+        ini::parse "$depIniPrefix" "$(cat "$2")"
+        ini::get depKeys "$depIniPrefix" dependencies
+
+        for depKey in ${depKeys[@]+"${depKeys[@]}"}; do
+            string::toLower depName "$depKey"
+
+            if ! bpm::isPackageName "$depName"; then
+                log::error "Invalid package name in $2: $depKey"
+
+                return 1
+            fi
+
+            depList[${#depList[@]}]=$depName
+        done
+    fi
+
+    local "$1" && assign::array "$1" ${depList[@]+"${depList[@]}"}
+}
+
+
+# Shows how two bundles differ, for `bpm bundle --check`. Prints at most 40
+# lines of `diff -u` output and the number of lines that were left out.
+#
+# $1 - The existing bundle.
+# $2 - The bundle that was just made.
+#
+# Returns nothing.
+bpm::bundleDiff() {
+    local diffCount diffLine diffShown
+
+    diffCount=0
+    diffShown=0
+
+    while IFS= read -r diffLine; do
+        diffCount=$((diffCount + 1))
+
+        if [[ "$diffCount" -le 40 ]]; then
+            printf '%s\n' "$diffLine"
+            diffShown=$diffCount
+        fi
+    done < <(diff -u "$1" "$2")
+
+    if [[ "$diffCount" -gt "$diffShown" ]]; then
+        echo "... $((diffCount - diffShown)) more lines of differences"
+    fi
+}
+
+
+# Gets the folder part of a file name, like `dirname`, without running a
+# program. File names that start with `-` are fine.
+#
+# $1 - Target variable.
+# $2 - File name.
+#
+# Examples
+#
+#   bpm::bundleDirname dir "a/b/c"  # dir="a/b"
+#   bpm::bundleDirname dir "c"      # dir="."
+#   bpm::bundleDirname dir "/c"     # dir="/"
+#
+# Returns nothing.
+bpm::bundleDirname() {
+    local dirResult
+
+    dirResult=.
+
+    if [[ "$2" == */* ]]; then
+        dirResult=${2%/*}
+        dirResult=${dirResult:-/}
+    fi
+
+    local "$1" && assign::value "$1" "$dirResult"
+}
+
+
+# Writes a bundle to stdout: the script with its libraries built in.
+#
+# $1 - Modules folder where the packages are installed.
+# $2 - Script file (the entry point).
+# $@ - Package names in load order, from `bpm::bundleResolve`.
+#
+# The output is:
+#
+# 1. The script's `#!` line, when it has one.
+# 2. A comment listing each bundled package with its version, where it was
+#    installed from and the checksum of what was downloaded, as recorded in
+#    the package's `.bpm-source` file (see `bpm::writeSourceRecord`).
+# 3. The rest of the script. Its first `. bpm` (or `source bpm`) line is
+#    replaced by the loader from `bpm::bundleLoader`, then each package's
+#    include file with its `. bpm` lines removed. When the script has no
+#    `. bpm` line, these go right after the comment.
+#
+# Nothing in the output depends on the time or on where the files are, so
+# bundling the same files again gives the same bytes.
+#
+# Returns true (0) on success. Returns 1 when an include file can not be
+# read or a package can not be bundled.
+bpm::bundleGenerate() {
+    local genInclude genLine genMarker genModules genPending genPkg genPkgs genRe genScript
+
+    genModules=$1
+    genScript=$2
+    shift 2
+    genPkgs=("$@")
+    genRe='^[[:space:]]*(\.|source)[[:space:]]+bpm[[:space:]]*(#.*)?$'
+
+    # Check everything first so nothing is written when it would fail.
+    for genPkg in ${genPkgs[@]+"${genPkgs[@]}"}; do
+        if [[ "$genPkg" == *[!a-zA-Z0-9_-]* ]]; then
+            log::error "Can not bundle $genPkg: bpm::include only loads names with letters, numbers, '_' and '-'."
+
+            return 1
+        fi
+
+        bpm::bundleIniValue genInclude "$genModules/$genPkg" package include
+
+        if [[ -n "$genInclude" ]]; then
+            if ! bpm::isRelativePath "$genInclude"; then
+                log::error "Library $genPkg wants to include $genInclude but it is outside of the package."
+
+                return 1
+            fi
+
+            if [[ ! -f "$genModules/$genPkg/$genInclude" ]]; then
+                log::error "Library $genPkg wants to include $genInclude but file does not exist."
+
+                return 1
+            fi
+        fi
+    done
+
+    genMarker=false
+
+    if grep -Eq -- "$genRe" "$genScript"; then
+        genMarker=true
+    fi
+
+    {
+        genPending=false
+
+        if IFS= read -r genLine || [[ -n "$genLine" ]]; then
+            genPending=true
+
+            if [[ "$genLine" == "#!"* ]]; then
+                printf '%s\n' "$genLine"
+                genPending=false
+            fi
+        fi
+
+        bpm::bundleHeader "$genModules" ${genPkgs[@]+"${genPkgs[@]}"}
+
+        if ! $genMarker; then
+            bpm::bundlePrelude "$genModules" ${genPkgs[@]+"${genPkgs[@]}"} || return 1
+        fi
+
+        while $genPending || IFS= read -r genLine || [[ -n "$genLine" ]]; do
+            genPending=false
+
+            if [[ "$genLine" =~ $genRe ]]; then
+                # Only the first one is replaced. Later ones would load
+                # another bpm, so they are removed.
+                if $genMarker; then
+                    genMarker=false
+                    bpm::bundlePrelude "$genModules" ${genPkgs[@]+"${genPkgs[@]}"} || return 1
+                fi
+            else
+                printf '%s\n' "$genLine"
+            fi
+
+            genLine=""
+        done
+    } < "$genScript"
+}
+
+
+# Writes the comment at the top of a bundle that lists the bundled packages.
+#
+# $1 - Modules folder.
+# $@ - Package names in load order.
+#
+# For each package this lists the version from its `bpm.ini` and what its
+# `.bpm-source` file says: where it was installed from and the SHA-256
+# checksum of the archive. Packages installed before bpm 1.2.0 have no
+# `.bpm-source` file; their source is shown as unknown. Folder installs have
+# no checksum.
+#
+# Returns nothing.
+bpm::bundleHeader() {
+    local headModules headPkg headSha headSpec headUrl headVersion
+
+    headModules=$1
+    shift
+    echo "# Bundled with \"bpm bundle\". Change the original script and bundle it"
+    echo "# again instead of editing this file."
+    echo "#"
+
+    if [[ "$#" -eq 0 ]]; then
+        echo "# No packages are bundled."
+    else
+        echo "# Bundled packages, in load order:"
+
+        for headPkg in "$@"; do
+            bpm::bundleIniValue headVersion "$headModules/$headPkg" package version
+            bpm::readSourceRecord headSpec "$headModules/$headPkg" spec
+            bpm::readSourceRecord headUrl "$headModules/$headPkg" url
+            bpm::readSourceRecord headSha "$headModules/$headPkg" sha256
+            echo "#"
+            echo "#   $headPkg ${headVersion:-(no version)}"
+
+            if [[ -n "$headUrl" ]]; then
+                echo "#     source: $headUrl"
+            elif [[ -n "$headSpec" ]]; then
+                echo "#     source: $headSpec"
+            else
+                echo "#     source: unknown (no .bpm-source; installed before bpm 1.2.0)"
+            fi
+
+            if [[ -n "$headSha" ]]; then
+                echo "#     sha256: $headSha"
+            else
+                echo "#     sha256: unknown"
+            fi
+        done
+    fi
+
+    echo ""
+}
+
+
+# Reads one value from an installed package's `bpm.ini`.
+#
+# $1 - Target variable.
+# $2 - Package folder.
+# $3 - Section.
+# $4 - Key.
+#
+# Sets the target to an empty string when the file or value is missing.
+#
+# Returns nothing.
+bpm::bundleIniValue() {
+    local valueIniPrefix valueResult
+
+    valueResult=""
+
+    if [[ -f "$2/bpm.ini" ]]; then
+        ini::prefix valueIniPrefix
+        ini::parse "$valueIniPrefix" "$(cat "$2/bpm.ini")"
+        ini::get valueResult "$valueIniPrefix" "$3" "$4"
+    fi
+
+    local "$1" && assign::value "$1" "$valueResult"
+}
+
+
+# Writes the code that `bpm bundle` puts in place of `. bpm`. It defines a
+# `bpm::include` that only knows about the bundled libraries and a
+# `bpm::isSourced` like the one in `bpm`.
+#
+# Returns nothing.
+bpm::bundleLoader() {
+    cat <<'LOADER'
+# bpm::include for this bundle. The libraries are already loaded, so it
+# only checks that the library was bundled. It never looks for other files
+# and never loads another bpm.
+bpm::include() {
+    local bpmBundleVar
+
+    if [[ -z "${1-}" ]]; then
+        echo "No module name specified." >&2
+
+        return 2
+    fi
+
+    if [[ "$1" != *[!a-zA-Z0-9_-]* ]]; then
+        bpmBundleVar="bpm_include_$1"
+        bpmBundleVar=${bpmBundleVar//-/_}
+
+        if [[ -n "${!bpmBundleVar-}" ]]; then
+            return 0
+        fi
+    fi
+
+    echo "BPM include not bundled: $1 (add it to [dependencies] in bpm.ini and run 'bpm bundle' again)" >&2
+
+    return 1
+}
+
+# Returns true (0) when the calling file is being sourced.
+bpm::isSourced() {
+    [[ "${FUNCNAME[1]-}" == "source" ]]
+}
+LOADER
+}
+
+
+# Writes what `bpm bundle` puts in place of the script's `. bpm` line: the
+# loader from `bpm::bundleLoader`, then each package's include file. Before
+# each library its `bpm_include_NAME` variable is set, the same one that
+# `bpm::include` sets, so including it again does nothing. The library's own
+# `. bpm` lines are removed so no other bpm is loaded.
+#
+# $1 - Modules folder.
+# $@ - Package names in load order.
+#
+# Returns true (0) on success, 1 when an include file can not be read.
+bpm::bundlePrelude() {
+    local preInclude preModules prePkg preStatus preVersion
+
+    preModules=$1
+    shift
+    echo "# --- bpm bundle: loader ---"
+    bpm::bundleLoader
+
+    for prePkg in "$@"; do
+        bpm::bundleIniValue preInclude "$preModules/$prePkg" package include
+        echo ""
+
+        if [[ -z "$preInclude" ]]; then
+            echo "# --- bpm bundle: $prePkg has no include file ---"
+            continue
+        fi
+
+        bpm::bundleIniValue preVersion "$preModules/$prePkg" package version
+        echo "# --- bpm bundle: $prePkg ${preVersion:-(no version)}, $preInclude ---"
+        echo "bpm_include_${prePkg//-/_}=bundled"
+        preStatus=0
+        grep -Ev -- '^[[:space:]]*(\.|source)[[:space:]]+bpm[[:space:]]*(#.*)?$' "$preModules/$prePkg/$preInclude" || preStatus=$?
+
+        # 1 means every line was removed.
+        if [[ "$preStatus" -gt 1 ]]; then
+            log::error "Unable to read $preModules/$prePkg/$preInclude"
+
+            return 1
+        fi
+    done
+
+    echo ""
+    echo "# --- bpm bundle: end of bundled libraries ---"
+}
+
+
+# Finds every runtime dependency of a project and puts them in load order:
+# each package comes after all of the packages it depends on. Starts with the
+# `[dependencies]` of the project's `bpm.ini`, then reads the `bpm.ini` of
+# each installed package. `[devDependencies]` are not followed.
+#
+# $1 - Target variable for the array of package names.
+# $2 - The project's `bpm.ini` file.
+# $3 - Modules folder where the packages are installed, usually
+#      `bpm-modules` next to `bpm.ini`.
+# $4 - Set to `missing-ok` to skip packages that are not installed instead
+#      of failing. Optional.
+#
+# Packages are visited in the order they are listed, so the result is the
+# same every time for the same files.
+#
+# Returns true (0) on success. Returns 1 when a dependency is not installed,
+# when there is a dependency cycle, or when a name is invalid. An error
+# message is written to stderr.
+bpm::bundleResolve() {
+    local resolveDep resolveDeps resolveMissingOk resolveOrder resolveStack
+
+    # bpm::bundleVisit uses and changes these.
+    # shellcheck disable=SC2034
+    resolveStack=()
+    # shellcheck disable=SC2034
+    resolveMissingOk=${4-}
+    resolveOrder=()
+    bpm::bundleDependencies resolveDeps "$2" || return 1
+
+    for resolveDep in ${resolveDeps[@]+"${resolveDeps[@]}"}; do
+        bpm::bundleVisit "$3" "$resolveDep" "${2}" || return 1
+    done
+
+    local "$1" && assign::array "$1" ${resolveOrder[@]+"${resolveOrder[@]}"}
+}
+
+
+# Installs the latest version of every runtime dependency of a project, the
+# way `bpm install` does, for `bpm bundle --update`. The installed packages
+# that the project needs at run time are moved aside, then the project's
+# `[dependencies]` are installed again, which also installs their
+# dependencies. When that fails, the old packages are put back.
+# `[devDependencies]` are not changed, except where they share a package
+# with the runtime dependencies.
+#
+# $1 - The project's `bpm.ini` file.
+# $2 - Modules folder.
+#
+# Messages from the installation go to stderr so they never end up in a
+# bundle that is written to stdout.
+#
+# Returns true (0) on success, 1 on any failure.
+bpm::bundleUpdate() {
+    local updateBackup updateDeps updateIniPrefix updateOld updatePkg updateResult updateVersion
+
+    bpm::bundleResolve updateOld "$1" "$2" missing-ok || return 1
+    bpm::bundleDependencies updateDeps "$1" || return 1
+    updateBackup="$2/.bpm-update.$$"
+
+    if [[ -e "$updateBackup" || -L "$updateBackup" ]]; then
+        log::error "Temporary folder already exists: $updateBackup"
+
+        return 1
+    fi
+
+    mkdir -p "$updateBackup/.include" || return 1
+
+    for updatePkg in ${updateOld[@]+"${updateOld[@]}"}; do
+        log::debug "Moving aside for update: $updatePkg"
+        mv "$2/$updatePkg" "$updateBackup/$updatePkg" || return 1
+
+        if [[ -f "$2/.include/$updatePkg" ]]; then
+            mv "$2/.include/$updatePkg" "$updateBackup/.include/$updatePkg" || return 1
+        fi
+    done
+
+    ini::prefix updateIniPrefix
+    ini::parse "$updateIniPrefix" "$(cat "$1")"
+    updateResult=0
+
+    for updatePkg in ${updateDeps[@]+"${updateDeps[@]}"}; do
+        ini::get updateVersion "$updateIniPrefix" dependencies "$updatePkg"
+        bpm::installPackage "$2" "$2/.bin" "$updatePkg" "${updateVersion:-*}" >&2 || updateResult=1
+    done
+
+    if [[ "$updateResult" -ne 0 ]]; then
+        log::error "Update failed. Restoring the previously installed packages."
+
+        for updatePkg in ${updateOld[@]+"${updateOld[@]}"}; do
+            rm -rf "${2:?}/${updatePkg:?}"
+            mv "$updateBackup/$updatePkg" "$2/$updatePkg" || return 1
+
+            if [[ -f "$updateBackup/.include/$updatePkg" ]]; then
+                mv "$updateBackup/.include/$updatePkg" "$2/.include/$updatePkg" || return 1
+            fi
+        done
+
+        rm -rf "$updateBackup"
+
+        return 1
+    fi
+
+    rm -rf "$updateBackup"
+}
+
+
+# Internal to `bpm::bundleResolve`: a depth first visit of one package. Uses
+# and changes `resolveOrder`, `resolveStack` and `resolveMissingOk` from
+# `bpm::bundleResolve`.
+#
+# $1 - Modules folder.
+# $2 - Package name.
+# $3 - What needs the package, for error messages.
+#
+# Returns true (0) on success. Returns 1 when the package is not installed,
+# when there is a cycle, or when a dependency name is invalid.
+bpm::bundleVisit() {
+    local visitCycle visitDep visitDeps visitIndex
+
+    # shellcheck disable=SC2154
+    if array::contains "$2" ${resolveOrder[@]+"${resolveOrder[@]}"}; then
+        return 0
+    fi
+
+    # shellcheck disable=SC2154
+    if array::contains "$2" ${resolveStack[@]+"${resolveStack[@]}"}; then
+        visitCycle=""
+        visitIndex=0
+
+        # Show the cycle, starting where it starts.
+        while [[ "${resolveStack[visitIndex]}" != "$2" ]]; do
+            visitIndex=$((visitIndex + 1))
+        done
+
+        while [[ "$visitIndex" -lt "${#resolveStack[@]}" ]]; do
+            visitCycle="$visitCycle${resolveStack[visitIndex]} -> "
+            visitIndex=$((visitIndex + 1))
+        done
+
+        log::error "Dependency cycle: $visitCycle$2"
+
+        return 1
+    fi
+
+    if [[ ! -d "$1/$2" ]]; then
+        # shellcheck disable=SC2154
+        if [[ "$resolveMissingOk" == missing-ok ]]; then
+            return 0
+        fi
+
+        log::error "Dependency $2 (needed by $3) is not installed in $1"
+        log::error "Run 'bpm install' or 'bpm bundle --update'."
+
+        return 1
+    fi
+
+    resolveStack[${#resolveStack[@]}]=$2
+    bpm::bundleDependencies visitDeps "$1/$2/bpm.ini" || return 1
+
+    for visitDep in ${visitDeps[@]+"${visitDeps[@]}"}; do
+        bpm::bundleVisit "$1" "$visitDep" "$2" || return 1
+    done
+
+    unset "resolveStack[$((${#resolveStack[@]} - 1))]"
+    resolveOrder[${#resolveOrder[@]}]=$2
 }
 
 
@@ -5045,6 +6057,8 @@ bpm::downloadPackage() {
 # $2 - Package name.
 # $3 - Package version specifier.
 #
+# Records where the package came from with bpm::writeSourceRecord.
+#
 # Returns true (0) on success. Returns 1 if the folder can not be copied.
 bpm::downloadPackageFromDirectory() {
     local dest
@@ -5053,7 +6067,8 @@ bpm::downloadPackageFromDirectory() {
     log::debug "Copying folder: $3"
     mkdir -p "$1" || return 1
     cp -R "$3" "$dest" || return 1
-    bpm::fixPackageNesting "$dest"
+    bpm::fixPackageNesting "$dest" || return 1
+    bpm::writeSourceRecord "$dest" "$3" "" ""
 }
 
 
@@ -5064,19 +6079,23 @@ bpm::downloadPackageFromDirectory() {
 # $2 - Package name.
 # $3 - Package version specifier.
 #
+# Records where the package came from with bpm::writeSourceRecord.
+#
 # Returns true (0) on success. Returns 1 for filesystem level errors (can't
 # make a directory, can't copy a file). Returns 3 when the archive can not be
 # expanded.
 bpm::downloadPackageFromFile() {
-    local dest
+    local checksum dest
 
     dest="$1/$2"
     log::debug "Copying file: $3"
     mkdir -p "$dest" || return 1
     cp "$3" "$dest/.bpm-archive" || return 1
+    checksum=$(bpm::sha256 "$dest/.bpm-archive" || :)
     bpm::expandArchive "$dest" ".bpm-archive" || return 3
     rm "$dest/.bpm-archive" || return 1
-    bpm::fixPackageNesting "$dest"
+    bpm::fixPackageNesting "$dest" || return 1
+    bpm::writeSourceRecord "$dest" "$3" "" "$checksum"
 }
 
 
@@ -5087,19 +6106,23 @@ bpm::downloadPackageFromFile() {
 # $2 - Package name.
 # $3 - Package version specifier.
 #
+# Records where the package came from with bpm::writeSourceRecord.
+#
 # Returns true (0) on success. Returns 1 when there is a strange error, such
 # as not being able to make a folder. Returns 2 if there's a download problem.
 # Returns 3 if the archive can not be expanded.
 bpm::downloadPackageFromHttp() {
-    local dest
+    local checksum dest
 
     dest="$1/$2"
     mkdir -p "$dest" || return 1
     log::debug "Downloading: $3"
     bpm::getUrl "$3" > "$dest/.bpm-archive" || return 2
+    checksum=$(bpm::sha256 "$dest/.bpm-archive" || :)
     bpm::expandArchive "$dest" ".bpm-archive" || return 3
     rm "$dest/.bpm-archive" || return 1
-    bpm::fixPackageNesting "$dest"
+    bpm::fixPackageNesting "$dest" || return 1
+    bpm::writeSourceRecord "$dest" "$3" "$3" "$checksum"
 }
 
 
@@ -5110,12 +6133,14 @@ bpm::downloadPackageFromHttp() {
 # $2 - Package name.
 # $3 - Package version specifier.
 #
+# Records where the package came from with bpm::writeSourceRecord.
+#
 # Returns true (0) on success. Returns 1 if there is a strange filesystem
 # error (can't copy, can't make directory). Returns 2 when the files can't be
 # downloaded. Returns 3 if there is no download URL in the package's
 # descriptor or if the archive can not be expanded.
 bpm::downloadPackageFromRegistry() {
-    local definitionPrefix dest iniData url
+    local checksum definitionPrefix dest iniData url
 
     # Download INI from website
     log::debug "Loading package information from registry: $2"
@@ -5142,9 +6167,11 @@ bpm::downloadPackageFromRegistry() {
     mkdir -p "$dest" || return 1
     log::debug "Downloading: $url"
     bpm::getUrl "$url" > "$dest/.bpm-archive" || return 2
+    checksum=$(bpm::sha256 "$dest/.bpm-archive" || :)
     bpm::expandArchive "$dest" ".bpm-archive" || return 3
     rm "$dest/.bpm-archive" || return 1
-    bpm::fixPackageNesting "$dest"
+    bpm::fixPackageNesting "$dest" || return 1
+    bpm::writeSourceRecord "$dest" "$3" "$url" "$checksum"
 }
 
 
@@ -5315,7 +6342,12 @@ Syntax:
 
 Commands:
 
-    help        Displays this help message.
+    bundle [--update] [--check] [-o FILE] SCRIPT
+                Writes SCRIPT with the libraries it uses built in, so it
+                runs without bpm. See 'bpm help bundle'.
+    help [TOPIC]
+                Displays this help message, or help about a command.
+                Topics: bundle.
     install [OPTIONS] [PACKAGE [VERSION]]
                 When used without PACKAGE and OPTIONS, this installs the
                 dependencies listed in bpm.ini. Otherwise, installs the
@@ -5327,6 +6359,52 @@ Commands:
     version     Display BPM version and build information.
 EOF
     fi
+}
+
+
+# Help for `bpm bundle`. Shown by `bpm help bundle`.
+#
+# Returns nothing.
+bpm::help::bundle() {
+    cat <<'EOF_HELP'
+bpm bundle [--update] [--check] [-o FILE] SCRIPT
+
+Writes SCRIPT with all of the libraries it uses built in. The result runs
+without bpm, and never loads another bpm that may be in PATH. This is like
+running a C preprocessor on the bpm::include lines.
+
+The project is the folder with bpm.ini in SCRIPT's folder or a parent. The
+packages in its [dependencies] section, and their dependencies, must be
+installed in the bpm-modules folder next to bpm.ini ('bpm install').
+[devDependencies] are not bundled. Use - as SCRIPT to read it from stdin;
+the search for bpm.ini then starts in the current folder.
+
+The bundle starts with SCRIPT's #! line and a comment listing each bundled
+package with its version, where it was installed from and the SHA-256 of
+the downloaded archive. SCRIPT's first ". bpm" line is replaced by a small
+bpm::include and then each library, ordered so every library comes after
+the libraries it needs. bpm::include in the bundle succeeds for bundled
+libraries and fails with an error for any other. The output does not
+contain dates or paths, so bundling the same files gives the same bytes.
+
+Options:
+
+    -o FILE, --output FILE
+                Write the bundle to FILE instead of stdout. FILE is
+                replaced only when the bundle was made without errors, and
+                it is made executable.
+    --check     Do not write anything. Make the bundle and compare it with
+                FILE from -o. Exits with 1 and shows the differences when
+                FILE is missing or different. Use this in CI.
+    --update    Install the latest version of each dependency first, the
+                way 'bpm install' does, then bundle.
+
+Examples:
+
+    bpm bundle -o dist/my-tool my-tool
+    bpm bundle --check -o dist/my-tool my-tool
+    bpm bundle --update -o dist/my-tool my-tool
+EOF_HELP
 }
 
 
@@ -5761,6 +6839,33 @@ bpm::prependToPath() {
 }
 
 
+# Reads one value from a package's `.bpm-source` file. See
+# `bpm::writeSourceRecord`.
+#
+# $1 - Target variable name.
+# $2 - Package folder.
+# $3 - Key (`spec`, `url` or `sha256`).
+#
+# Sets the target to an empty string when the file or the key is missing.
+#
+# Returns nothing.
+bpm::readSourceRecord() {
+    local line result
+
+    result=""
+
+    if [[ -f "$2/.bpm-source" ]]; then
+        while IFS= read -r line || [[ -n "$line" ]]; do
+            if [[ "$line" == "$3="* ]]; then
+                result=${line#*=}
+            fi
+        done < "$2/.bpm-source"
+    fi
+
+    local "$1" && assign::value "$1" "$result"
+}
+
+
 # Removes the set-user-ID and set-group-ID bits from every regular file in
 # the current directory and its subdirectories. Used after expanding an
 # archive. Symbolic links are not followed.
@@ -5849,20 +6954,105 @@ bpm::run() {
 }
 
 
-# Show BPM's build date and version.
+# Writes the SHA-256 checksum of a file to stdout as 64 lowercase hexadecimal
+# digits. Uses `sha256sum`, `shasum -a 256` or `openssl`, whichever is
+# available.
+#
+# $1 - File name.
+#
+# Returns true (0) on success. Returns 1 when no tool is available or the
+# file can not be read.
+bpm::sha256() {
+    local digest
+
+    if hash sha256sum &> /dev/null; then
+        digest=$(sha256sum < "$1") || return 1
+        digest=${digest%% *}
+    elif hash shasum &> /dev/null; then
+        digest=$(shasum -a 256 < "$1") || return 1
+        digest=${digest%% *}
+    elif hash openssl &> /dev/null; then
+        # Prints "(stdin)= HEX" or "SHA2-256(stdin)= HEX".
+        digest=$(openssl dgst -sha256 < "$1") || return 1
+        digest=${digest##* }
+    else
+        log::debug "No sha256sum, shasum or openssl to compute a checksum."
+
+        return 1
+    fi
+
+    if [[ "${#digest}" -ne 64 || "$digest" == *[!0123456789abcdef]* ]]; then
+        log::debug "Unexpected checksum output: $digest"
+
+        return 1
+    fi
+
+    echo "$digest"
+}
+
+
+# Show BPM's version and, when the build recorded one, its build date.
 #
 # Returns nothing.
 bpm::version() {
     local buildDate var
 
-    buildDate=${BPM_BUILD_DATE/T/ }
-    printf "# BPM - Bash Package Manager, version %s, built %s UTC\n" "$BPM_VERSION" "${buildDate%+*}"
+    # Builds only have a date when one was asked for. See util/build.
+    if [[ -n "${BPM_BUILD_DATE-}" ]]; then
+        buildDate=${BPM_BUILD_DATE/T/ }
+        printf "# BPM - Bash Package Manager, version %s, built %s UTC\n" "$BPM_VERSION" "${buildDate%+*}"
+    else
+        printf "# BPM - Bash Package Manager, version %s\n" "$BPM_VERSION"
+    fi
 
     for var in BASH_VERSION BPM_BUILD_DATE BPM_VERSION; do
         printf "%s=%q\n" "$var" "${!var}"
     done
 }
 
+
+# Records where an installed package came from. The record is the file
+# `.bpm-source` in the package's folder. `bpm bundle` copies it into the
+# header of a bundle. It has one `key=value` per line:
+#
+#     spec=*
+#     url=https://github.com/bpm-rocks/is/archive/master.tar.gz
+#     sha256=0123...
+#
+# * `spec` - The version specifier the package was installed with.
+# * `url` - The URL that was downloaded, when it was downloaded.
+# * `sha256` - Checksum of the downloaded or copied archive, when there was
+#   an archive and a checksum tool was available.
+#
+# $1 - Package folder.
+# $2 - Version specifier.
+# $3 - URL, may be empty.
+# $4 - SHA-256 checksum, may be empty.
+#
+# Returns true (0) on success, 1 if the file can not be written.
+bpm::writeSourceRecord() {
+    local key value
+
+    {
+        echo "# Written by bpm install. Records where this package came from."
+
+        for key in spec url sha256; do
+            case "$key" in
+                spec) value=$2 ;;
+                url) value=$3 ;;
+                sha256) value=$4 ;;
+            esac
+
+            # One value per line.
+            value=${value//$'\n'/ }
+            value=${value//$'\r'/ }
+
+            if [[ -n "$value" ]]; then
+                printf '%s=%s\n' "$key" "$value"
+            fi
+        done
+    } > "$1/.bpm-source"
+}
 
 
 # Run the main program
