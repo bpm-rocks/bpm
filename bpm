@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Bash Package Manager (BPM)
 BPM_VERSION="1.1.9"
-BPM_BUILD_DATE="2026-12-21T01:14:58+00:00"
+BPM_BUILD_DATE="2026-12-21T01:17:29+00:00"
 BPM_GLOBAL_PATH=/usr/lib/bpm-modules
 
 # Includes a library that was installed via `bpm install`.
@@ -5757,7 +5757,7 @@ bpm::prependToPath() {
     cd "$1" || return
     log::debug "Prepending $2 to path: $PWD"
     PATH="$PWD:$PATH"
-    cd "$oldPwd"
+    cd "$oldPwd" || return
 }
 
 

@@ -19,5 +19,5 @@ bpm::prependToPath() {
     cd "$1" || return
     log::debug "Prepending $2 to path: $PWD"
     PATH="$PWD:$PATH"
-    cd "$oldPwd"
+    cd "$oldPwd" || return
 }

@@ -24,6 +24,9 @@ bpm::include string
 
 TEST_TMP=$(mktemp -d "${TMPDIR:-/tmp}/bpm-test.XXXXXX")
 cd "$TEST_TMP" || exit 1
+
+# Use the path as the shell sees it. $TMPDIR can end in a slash (macOS).
+TEST_TMP=$PWD
 HOME="$TEST_TMP/home"
 mkdir "$HOME"
 export HOME
