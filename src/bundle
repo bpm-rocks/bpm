@@ -99,7 +99,6 @@ bpm::bundle() {
     fi
 
     bpm::bundleResolve bundlePkgs "$bundleIni" "$bundleModules" || return 1
-    bpm::bundleCheckIncludes "$bundleModules" "$bundleEntry" ${bundlePkgs[@]+"${bundlePkgs[@]}"}
 
     # Write to a temporary file. With -o it is next to the output, so it can
     # be renamed into place and a failure never leaves half a file.

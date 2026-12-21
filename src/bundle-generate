@@ -11,61 +11,84 @@
 # 2. A comment listing each bundled package with its version, where it was
 #    installed from and the checksum of what was downloaded, as recorded in
 #    the package's `.bpm-source` file (see `bpm::writeSourceRecord`).
-# 3. The rest of the script. Its first `. bpm` (or `source bpm`) line is
-#    replaced by the loader from `bpm::bundleLoader`, then each package's
-#    include file with its `. bpm` lines removed. When the script has no
-#    `. bpm` line, these go right after the comment.
+# 3. The libraries, each after the libraries it needs, written by
+#    `bpm::bundleLibrary`.
+# 4. The rest of the script.
+#
+# A line of the script that is only `bpm::include NAME` is replaced by NAME
+# and the libraries it needs that are not in the bundle yet, so the script
+# can choose where they go. Only the libraries that no such line needs go
+# before the script. Lines that are only `. bpm` or `source bpm` are
+# removed.
 #
 # Nothing in the output depends on the time or on where the files are, so
 # bundling the same files again gives the same bytes.
 #
-# Returns true (0) on success. Returns 1 when an include file can not be
-# read or a package can not be bundled.
+# Returns true (0) on success. Returns 1 when the script includes a library
+# that is not bundled or a library can not be bundled.
 bpm::bundleGenerate() {
-    local genInclude genLine genMarker genModules genPending genPkg genPkgs genRe genScript
+    local genAsked genCounts genIndex genLine genModules genName genNext genPending genPkgs genRe genScript genTop genUsed resolveMissingOk resolveOrder resolveStack
 
     genModules=$1
     genScript=$2
     shift 2
     genPkgs=("$@")
-    genRe='^[[:space:]]*(\.|source)[[:space:]]+bpm[[:space:]]*(#.*)?$'
+    genRe='^[[:space:]]*((\.|source)[[:space:]]+bpm|bpm::include[[:space:]]+([a-zA-Z0-9_-]+))[[:space:]]*(#.*)?$'
 
-    # Check everything first so nothing is written when it would fail.
-    for genPkg in ${genPkgs[@]+"${genPkgs[@]}"}; do
-        if [[ "$genPkg" == *[!a-zA-Z0-9_-]* ]]; then
-            log::error "Can not bundle $genPkg: bpm::include only loads names with letters, numbers, '_' and '-'."
+    for genName in ${genPkgs[@]+"${genPkgs[@]}"}; do
+        if [[ "$genName" == *[!a-zA-Z0-9_-]* ]]; then
+            log::error "Can not bundle $genName: bpm::include only loads names with letters, numbers, '_' and '-'."
 
             return 1
         fi
+    done
 
-        bpm::bundleIniValue genInclude "$genModules/$genPkg" package include
+    # The libraries that the script's bpm::include lines ask for.
+    genUsed=()
 
-        if [[ -n "$genInclude" ]]; then
-            if ! bpm::isRelativePath "$genInclude"; then
-                log::error "Library $genPkg wants to include $genInclude but it is outside of the package."
+    while IFS= read -r genLine || [[ -n "$genLine" ]]; do
+        if [[ "$genLine" =~ $genRe && -n "${BASH_REMATCH[3]}" ]]; then
+            genName=${BASH_REMATCH[3]}
 
-                return 1
-            fi
-
-            if [[ ! -f "$genModules/$genPkg/$genInclude" ]]; then
-                log::error "Library $genPkg wants to include $genInclude but file does not exist."
-
-                return 1
-            fi
-
-            if ! bpm::isInsidePackage "$genModules/$genPkg" "$genInclude"; then
-                log::error "Library $genPkg wants to include $genInclude but it is a symbolic link or leads outside of the package."
+            if ! array::contains "$genName" ${genPkgs[@]+"${genPkgs[@]}"}; then
+                log::error "The script includes $genName, which is not bundled. Add it to [dependencies] in bpm.ini."
 
                 return 1
             fi
+
+            genUsed[${#genUsed[@]}]=$genName
+        fi
+    done < "$genScript"
+
+    # Plan the load order with bpm::bundleVisit, which adds to resolveOrder.
+    # First everything those lines need, to know what not to put first.
+    # shellcheck disable=SC2034
+    resolveMissingOk=""
+    resolveOrder=()
+    # shellcheck disable=SC2034
+    resolveStack=()
+
+    for genName in ${genUsed[@]+"${genUsed[@]}"}; do
+        bpm::bundleVisit "$genModules" "$genName" script || return 1
+    done
+
+    genAsked=(${resolveOrder[@]+"${resolveOrder[@]}"})
+    resolveOrder=()
+
+    for genName in ${genPkgs[@]+"${genPkgs[@]}"}; do
+        if ! array::contains "$genName" ${genAsked[@]+"${genAsked[@]}"}; then
+            bpm::bundleVisit "$genModules" "$genName" script || return 1
         fi
     done
 
-    genMarker=false
+    genTop=${#resolveOrder[@]}
+    genCounts=()
 
-    if grep -Eq -- "$genRe" "$genScript"; then
-        genMarker=true
-    fi
+    for genName in ${genUsed[@]+"${genUsed[@]}"}; do
+        genIndex=${#resolveOrder[@]}
+        bpm::bundleVisit "$genModules" "$genName" script || return 1
+        genCounts[${#genCounts[@]}]=$((${#resolveOrder[@]} - genIndex))
+    done
 
     {
         genPending=false
@@ -79,27 +102,42 @@ bpm::bundleGenerate() {
             fi
         fi
 
-        bpm::bundleHeader "$genModules" ${genPkgs[@]+"${genPkgs[@]}"}
+        bpm::bundleHeader "$genModules" ${resolveOrder[@]+"${resolveOrder[@]}"}
+        genIndex=0
+        genNext=$genTop
 
-        if ! $genMarker; then
-            bpm::bundlePrelude "$genModules" ${genPkgs[@]+"${genPkgs[@]}"} || return 1
-        fi
+        while true; do
+            if [[ "$genIndex" -lt "$genNext" ]]; then
+                while [[ "$genIndex" -lt "$genNext" ]]; do
+                    bpm::bundleLibrary "$genModules" "${resolveOrder[genIndex]}" "${resolveOrder[@]}" || return 1
+                    genIndex=$((genIndex + 1))
+                done
 
-        while $genPending || IFS= read -r genLine || [[ -n "$genLine" ]]; do
-            genPending=false
-
-            if [[ "$genLine" =~ $genRe ]]; then
-                # Only the first one is replaced. Later ones would load
-                # another bpm, so they are removed.
-                if $genMarker; then
-                    genMarker=false
-                    bpm::bundlePrelude "$genModules" ${genPkgs[@]+"${genPkgs[@]}"} || return 1
-                fi
-            else
-                printf '%s\n' "$genLine"
+                echo ""
+                echo "# --- bpm bundle: end of bundled libraries ---"
             fi
 
-            genLine=""
+            # Copy the script up to the next bpm::include line.
+            genNext=""
+
+            while $genPending || IFS= read -r genLine || [[ -n "$genLine" ]]; do
+                genPending=false
+
+                if [[ "$genLine" =~ $genRe ]]; then
+                    if [[ -n "${BASH_REMATCH[3]}" ]]; then
+                        genNext=$((genIndex + genCounts[0]))
+                        genCounts=("${genCounts[@]:1}")
+                        genLine=""
+                        break
+                    fi
+                else
+                    printf '%s\n' "$genLine"
+                fi
+
+                genLine=""
+            done
+
+            [[ -n "$genNext" ]] || break
         done
     } < "$genScript"
 }

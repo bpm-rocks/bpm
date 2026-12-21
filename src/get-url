@@ -1,11 +1,14 @@
 #!/usr/bin/env bash
-# Downloads a file from the internet, pipes to stdout.
+# Downloads a file from the internet, pipes to stdout. `file://` URLs are
+# read directly, so a registry or archive can be a local file.
 #
 # $1 - URL.
 #
 # Returns an error if no usable tool was found.
 bpm::getUrl() {
-    if hash curl &> /dev/null; then
+    if [[ "$1" == file://* ]]; then
+        cat "${1#file://}"
+    elif hash curl &> /dev/null; then
         curl --fail --silent --location "$1"
     elif hash wget &> /dev/null; then
         wget -O - "$1" 2> /dev/null

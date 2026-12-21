@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# Determines if a version specifier from `bpm.ini` or the command line is a
+# version range, which is looked up in the registry, instead of a folder, an
+# archive or a URL.
+#
+# A specifier is a range when it is empty or `*`, or when it does not
+# contain `/`, does not start with `.` and is a valid semver range
+# (`^2.0.0`, `>=1.2 <2`, `1.x || 2.x`). Anything else is a folder, an archive
+# or a URL. Write local paths with a `/` (`./1.0`) to be sure.
+#
+# $1 - Version specifier.
+#
+# Returns true (0) for a range, 1 otherwise.
+bpm::isVersionRange() {
+    [[ "${1-}" != */* && "${1-}" != .* ]] || return 1
+    semver::satisfies 0.0.0 "${1-}" 2> /dev/null
+    [[ "$?" -lt 2 ]]
+}

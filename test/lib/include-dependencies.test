@@ -1,0 +1,140 @@
+#!/usr/bin/env bash
+# bpm, the set up and the fixtures are found at run time. unittest calls the
+# test cases (SC2317 is the older ShellCheck name of SC2329).
+# shellcheck disable=SC1090,SC1091,SC2016,SC2034,SC2317,SC2329
+# bpm::include loads the dependencies listed in a library's bpm.ini first.
+. bpm
+bpm::include unittest
+unittest::run
+
+unittest::setup() {
+    local F
+
+    for F in ../../lib/*; do
+        . "$F"
+    done
+
+    TEST_TMP=$(mktemp -d "${TMPDIR:-/tmp}/bpm-test.XXXXXX")
+    cd "$TEST_TMP" || return 1
+    TEST_TMP=$PWD
+    export HOME="$TEST_TMP/home"
+    export BPM_GLOBAL_PATH="$TEST_TMP/none"
+    mkdir -p "$HOME" project/bin
+    LOADED=""
+    BPM_VERSION=2.0.0
+}
+
+unittest::teardown() {
+    cd / && rm -rf "${TEST_TMP:?}"
+}
+
+# Installs a library in project/bpm-modules the way bpm install does. When
+# it is loaded it adds its name to LOADED.
+#
+# $1 - Name.
+# $2 - Lines for its bpm.ini after [package]. Optional.
+# $3 - Lines at the top of the library. Optional.
+makeLib() {
+    mkdir -p "project/bpm-modules/$1" project/bpm-modules/.include
+    printf '[package]\nname=%s\ninclude=lib%s\n%s\n' "$1" "$1" "${2-}" > "project/bpm-modules/$1/bpm.ini"
+    printf '%s\nLOADED="${LOADED}%s "\n' "${3-}" "$1" > "project/bpm-modules/$1/lib$1"
+    printf '#!/usr/bin/env bash\npushd "${BASH_SOURCE[0]%%/*}/../%s" &> /dev/null\n. ./lib%s\npopd &> /dev/null\n' "$1" "$1" > "project/bpm-modules/.include/$1"
+}
+
+# Includes a library from a script in the project, so the search starts
+# there.
+#
+# $1 - Name.
+includeFromProject() {
+    printf 'bpm::include %s\n' "$1" > project/bin/script
+    . project/bin/script
+}
+
+unittest::case::dependencies-load-first() {
+    makeLib a $'[dependencies]\nb=*\nc=^1.0.0'
+    makeLib b $'[dependencies]\nd=*'
+    makeLib c $'[dependencies]\nd=*'
+    makeLib d
+    includeFromProject a || return 1
+    [[ "$LOADED" == "d b c a " ]]
+}
+
+unittest::case::each-library-loads-once() {
+    makeLib a $'[dependencies]\nb=*'
+    makeLib b
+    includeFromProject a || return 1
+    includeFromProject b || return 1
+    includeFromProject a || return 1
+    [[ "$LOADED" == "b a " ]]
+}
+
+unittest::case::dependency-cycle-loads-each-once() {
+    makeLib a $'[dependencies]\nb=*'
+    makeLib b $'[DEPENDENCIES]\nA=*'
+    includeFromProject a || return 1
+    [[ "$LOADED" == "b a " ]]
+}
+
+unittest::case::self-dependency() {
+    makeLib a $'[dependencies]\na=*'
+    includeFromProject a || return 1
+    [[ "$LOADED" == "a " ]]
+}
+
+unittest::case::missing-dependency-is-an-error() {
+    local output
+
+    makeLib a $'[dependencies]\nmissing=*'
+
+    # Called directly: Bash 3.2 exits on a failing "." with "set -e", even
+    # after "&&".
+    output=$(bpm::includeFrom project/bin a 2>&1) && return 1
+    [[ "$output" == *"BPM include not found: missing"* ]] || return 1
+    [[ "$output" == *"BPM include a needs missing, which could not be loaded."* ]] || return 1
+
+    # Not marked as loaded, so it can be tried again.
+    bpm::includeFrom project/bin a 2> /dev/null && return 1
+    [[ -z "${bpm_include_a-}" ]]
+}
+
+unittest::case::dependency-without-include-file-is-skipped() {
+    makeLib a $'[dependencies]\ntool=*'
+    mkdir project/bpm-modules/tool
+    includeFromProject a || return 1
+    [[ "$LOADED" == "a " ]]
+}
+
+unittest::case::legacy-library-loads-bpm-itself() {
+    # A bpm 1.x library loads bpm and its dependencies. Both do nothing
+    # here because they are loaded already.
+    makeLib b
+    makeLib a $'[dependencies]\nb=*' $'. bpm\nbpm::include b'
+    includeFromProject a || return 1
+    [[ "$LOADED" == "b a " ]] || return 1
+    declare -F bpm::includeFrom > /dev/null
+}
+
+unittest::case::bpm-range-is-checked() {
+    local output
+
+    makeLib a 'bpm=>=2.0.0 <3.0.0'
+    makeLib b $'bpm=^3.0.0\n[dependencies]\na=*'
+    makeLib c $'[dependencies]\nb=*'
+    includeFromProject a || return 1
+    output=$(includeFromProject c 2>&1) && return 1
+    [[ "$output" == *"BPM include b needs bpm ^3.0.0, but this is bpm 2.0.0."* ]] || return 1
+    [[ "$LOADED" == "a " ]] || return 1
+    BPM_VERSION=3.1.0
+    includeFromProject c || return 1
+    [[ "$LOADED" == "a b c " ]]
+}
+
+unittest::case::dependencies-search-from-the-library() {
+    # a is installed for the user, and so is its dependency. The project
+    # has no bpm-modules folder.
+    makeLib a $'[dependencies]\nb=*'
+    makeLib b
+    mv project/bpm-modules "$HOME/.bpm"
+    includeFromProject a || return 1
+    [[ "$LOADED" == "b a " ]]
+}

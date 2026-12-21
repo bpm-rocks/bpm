@@ -238,7 +238,7 @@ unittest::case::registry-package-not-found() {
 unittest::case::unknown-version-is-an-error() {
     local result
 
-    strict::run result bpm::downloadPackage "$PWD/modules" sample "1.0.0" 2> /dev/null
+    strict::run result bpm::downloadPackage "$PWD/modules" sample "not-a-version" 2> /dev/null
     [[ "$result" == 2 ]]
 }
 
@@ -266,4 +266,123 @@ unittest::case::linked-program-is-refused() {
     ln -s /bin/sh source/bin/sh
     bpm::installPackage "$PWD/modules" "$PWD/modules/.bin" sample "$PWD/source" > /dev/null 2>&1 && return 1
     [[ ! -e modules/.bin/sh ]]
+}
+
+# Version ranges and the registry.
+
+unittest::case::version-ranges-and-paths() {
+    local spec
+
+    for spec in "" "*" "^2.0.0" "~1.2" ">=1.2 <2" "1.x || 2.x" "1.2.3" "1" "x"; do
+        bpm::isVersionRange "$spec" || return 1
+    done
+
+    # A literal "~/lib", as it would be in bpm.ini.
+    # shellcheck disable=SC2088
+    for spec in ./1.0.0 ../lib /tmp/x '~/lib' "a/b" "https://example.com/a.tgz" "file:///a.tgz" "lib-dir" "x.tar.gz" ">=1.2 <"; do
+        bpm::isVersionRange "$spec" && return 1
+    done
+
+    return 0
+}
+
+# Makes a local registry in "registry/" and points BPM_REGISTRY_URL at it.
+# Each version is an archive of a package whose bpm.ini has that version.
+#
+# $1 - Extra lines for packages/sample.ini, such as a [versions] section.
+# $@ - Versions to make archives for.
+makeRegistry() {
+    local lines version
+
+    lines=$1
+    shift
+    mkdir -p registry
+
+    for version in "$@"; do
+        makePackage "build/sample-$version" "$(printf '[package]\nname=sample\nversion=%s\ninclude=libsample' "$version")"
+        tar czf "registry/sample-$version.tar.gz" -C build "sample-$version"
+    done
+
+    bpmTest::write registry/packages/sample.ini "[sample]
+downloadUrl=file://$PWD/registry/sample-${1:-0.0.1}.tar.gz
+$lines"
+    export BPM_REGISTRY_URL="file://$PWD/registry"
+}
+
+unittest::case::registry-picks-highest-version-in-range() {
+    local value
+
+    makeRegistry $'[versions]\n1.0.0=file://'"$PWD"$'/registry/sample-1.0.0.tar.gz\n1.4.0=file://'"$PWD"$'/registry/sample-1.4.0.tar.gz\n2.0.0=file://'"$PWD"$'/registry/sample-2.0.0.tar.gz\n1.5.0-beta=file://'"$PWD"$'/registry/sample-1.5.0-beta.tar.gz' 1.0.0 1.4.0 2.0.0 1.5.0-beta
+    bpm::installPackage "$PWD/modules" "$PWD/bin" sample "^1.0.0" > /dev/null || return 1
+    grep -q '^version=1.4.0$' modules/sample/bpm.ini || return 1
+    bpm::readSourceRecord value modules/sample version
+    [[ "$value" == 1.4.0 ]] || return 1
+    bpm::readSourceRecord value modules/sample spec
+    [[ "$value" == "^1.0.0" ]] || return 1
+    rm -r modules
+    bpm::installPackage "$PWD/modules" "$PWD/bin" sample ">=1.0.0 <1.4.0 || 2.x" > /dev/null || return 1
+    grep -q '^version=2.0.0$' modules/sample/bpm.ini || return 1
+    rm -r modules
+    bpm::installPackage "$PWD/modules" "$PWD/bin" sample "*" > /dev/null || return 1
+    grep -q '^version=2.0.0$' modules/sample/bpm.ini
+}
+
+unittest::case::registry-no-version-in-range() {
+    local output
+
+    makeRegistry $'[versions]\n1.0.0=file://'"$PWD"$'/registry/sample-1.0.0.tar.gz' 1.0.0
+    output=$(bpm::installPackage "$PWD/modules" "$PWD/bin" sample "^3.0.0" 2>&1) && return 1
+    [[ "$output" == *"No version of sample in the registry matches ^3.0.0. Versions: 1.0.0"* ]] || return 1
+    [[ ! -e modules/sample ]]
+}
+
+unittest::case::registry-without-versions-uses-download-url() {
+    local output value
+
+    makeRegistry "" 0.0.1
+    output=$(bpm::installPackage "$PWD/modules" "$PWD/bin" sample "^5.0.0" 2>&1) || return 1
+    [[ "$output" == *"WARN: The registry lists no versions of sample, so ^5.0.0 can not be checked."* ]] || return 1
+    grep -q '^version=0.0.1$' modules/sample/bpm.ini || return 1
+    bpm::readSourceRecord value modules/sample version
+    [[ -z "$value" ]] || return 1
+
+    # No warning for "*".
+    rm -r modules
+    output=$(bpm::installPackage "$PWD/modules" "$PWD/bin" sample "*" 2>&1) || return 1
+    [[ "$output" != *WARN* ]]
+}
+
+unittest::case::installed-version-out-of-range-warns() {
+    local output
+
+    makePackage source $'[package]\nname=sample\nversion=1.0.0\ninclude=libsample'
+    bpm::installPackage "$PWD/modules" "$PWD/bin" sample "$PWD/source" > /dev/null || return 1
+    output=$(bpm::installPackage "$PWD/modules" "$PWD/bin" sample "^2.0.0" 2>&1) || return 1
+    [[ "$output" == *"sample 1.0.0 is already installed and is not in the range ^2.0.0"* ]] || return 1
+    output=$(bpm::installPackage "$PWD/modules" "$PWD/bin" sample "^1.0.0" 2>&1) || return 1
+    [[ -z "$output" ]]
+}
+
+unittest::case::package-needing-other-bpm-is-refused() {
+    local output
+
+    # shellcheck disable=SC2034
+    BPM_VERSION=2.0.0
+    makePackage source $'[package]\nname=sample\ninclude=libsample\nbpm=>=3.0.0\n[install]\nsample=bin/sample'
+    output=$(bpm::installPackage "$PWD/modules" "$PWD/bin" sample "$PWD/source" 2>&1) && return 1
+    [[ "$output" == *"sample needs bpm >=3.0.0, but this is bpm 2.0.0."* ]] || return 1
+    [[ ! -e modules/sample && ! -e bin/sample ]] || return 1
+
+    # In range.
+    makePackage source2 $'[package]\nname=sample\ninclude=libsample\nbpm=^2.0.0'
+    bpm::installPackage "$PWD/modules" "$PWD/bin" sample "$PWD/source2" > /dev/null
+}
+
+unittest::case::package-without-bpm-ini-warns() {
+    local output
+
+    bpmTest::write source/libsample "SAMPLE_LOADED=true"
+    output=$(bpm::installPackage "$PWD/modules" "$PWD/bin" sample "$PWD/source" 2>&1) || return 1
+    [[ "$output" == *"WARN: sample has no bpm.ini, so 'bpm::include sample' will not find it."* ]] || return 1
+    [[ -f modules/sample/libsample ]]
 }

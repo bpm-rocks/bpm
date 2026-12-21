@@ -1,0 +1,206 @@
+#!/usr/bin/env bash
+# Writes one library for a bundle: its include file, checked, without the
+# lines that load bpm.
+#
+# $1 - Modules folder.
+# $2 - Package name.
+# $@ - Names of all of the bundled packages.
+#
+# A library may only define things. At the top level of the file, outside
+# of functions, these are allowed:
+#
+# * Blank lines and comments.
+# * Function definitions. What is inside a function is not checked.
+# * Variable assignments (`NAME=value`, `NAME+=value`, `NAME=(...)`,
+#   `NAME[i]=value`), also several on a line.
+# * `export` and `shopt` (for example `shopt -s extglob`, which functions
+#   that use extended patterns need before they are defined).
+# * `if`/`elif`/`else`/`fi` and `case`/`esac` blocks whose bodies follow
+#   these rules. Their conditions are not checked.
+#
+# Anything else is refused with the file name and line number. That
+# includes `declare`, `typeset`, `local` and `readonly` (`bpm::include`
+# sources the library inside a function, which makes these variables local
+# to it, and `readonly` fails when the library is loaded again), `set`,
+# `trap`, `source`, loops and other commands. The check is best effort. It
+# expects the `}` that ends a function to have the same indentation as the
+# line where the function starts.
+#
+# Libraries for bpm 1.x have lines that load bpm and their dependencies. A
+# line that is only `. bpm`, `source bpm` or `bpm::include NAME`, with
+# optional spaces and comment, is removed with a warning. NAME must be
+# bundled.
+#
+# Returns true (0) on success, 1 when the library is refused or its include
+# file is not usable.
+bpm::bundleLibrary() {
+    local libCase libPatternRe libEnd libFile libHeredoc libInclude libIndent libLegacy libLine libModules libNum libPending libPkg libStatus libStmt libStmtNum libTrim libUses libVersion
+
+    libModules=$1
+    libPkg=$2
+    shift 2
+    bpm::bundleIniValue libInclude "$libModules/$libPkg" package include
+    echo ""
+
+    if [[ -z "$libInclude" ]]; then
+        echo "# --- bpm bundle: $libPkg has no include file ---"
+
+        return 0
+    fi
+
+    libFile="$libModules/$libPkg/$libInclude"
+
+    if ! bpm::isRelativePath "$libInclude"; then
+        log::error "Library $libPkg wants to include $libInclude but it is outside of the package."
+
+        return 1
+    fi
+
+    if [[ ! -f "$libFile" ]]; then
+        log::error "Library $libPkg wants to include $libInclude but file does not exist."
+
+        return 1
+    fi
+
+    if ! bpm::isInsidePackage "$libModules/$libPkg" "$libInclude"; then
+        log::error "Library $libPkg wants to include $libInclude but it is a symbolic link or leads outside of the package."
+
+        return 1
+    fi
+
+    bpm::bundleIniValue libVersion "$libModules/$libPkg" package version
+    echo "# --- bpm bundle: $libPkg ${libVersion:-(no version)}, $libInclude ---"
+    libCase=0
+    libPatternRe='^[(]?[^()]*[)][[:space:]]*(#.*)?$'
+    libEnd=""
+    libHeredoc=""
+    libLegacy=""
+    libNum=0
+    libPending=""
+    libStmt=""
+    libStmtNum=0
+    libUses=""
+
+    while IFS= read -r libLine || [[ -n "$libLine" ]]; do
+        libNum=$((libNum + 1))
+        libTrim=${libLine#"${libLine%%[![:space:]]*}"}
+        libIndent=${libLine%"$libTrim"}
+
+        if [[ -n "$libHeredoc" ]]; then
+            # A "<<-" here-document may indent its end with tabs.
+            if [[ "$libLine" == "${libHeredoc#-}" || ( "$libHeredoc" == -* && "${libLine#"${libLine%%[!$'\t']*}"}" == "${libHeredoc#-}" ) ]]; then
+                libHeredoc=""
+            fi
+        elif [[ -n "$libEnd" ]]; then
+            # In a function.
+            if [[ "$libLine" == "$libEnd"* ]]; then
+                libEnd=""
+            elif [[ "$libLine" =~ (^|[^\<])\<\<(-?)[[:space:]]*[\\\'\"]?([a-zA-Z_][a-zA-Z0-9_]*) ]]; then
+                libHeredoc=${BASH_REMATCH[2]}${BASH_REMATCH[3]}
+            fi
+        elif [[ -n "$libStmt" ]]; then
+            libStmt+=$'\n'$libLine
+        elif [[ "$libLine" =~ ^[[:space:]]*((\.|source)[[:space:]]+bpm|bpm::include[[:space:]]+([a-zA-Z0-9_-]+))[[:space:]]*(#.*)?$ ]]; then
+            if [[ -n "${BASH_REMATCH[3]}" ]] && ! array::contains "${BASH_REMATCH[3]}" "$@"; then
+                log::error "$libFile:$libNum: $libPkg includes ${BASH_REMATCH[3]}, which is not bundled. Add it to [dependencies] in bpm.ini."
+
+                return 1
+            fi
+
+            libLegacy="$libLegacy, $libNum"
+            continue
+        elif [[ -z "$libTrim" || "$libTrim" == "#"* ]]; then
+            :
+        elif [[ -n "$libPending" && "$libTrim" == [\{\(]* ]]; then
+            # The body of a function whose name was on the line before.
+            libPending=""
+
+            if [[ "$libTrim" == "{"* ]]; then
+                libEnd="$libIndent}"
+            else
+                libEnd="$libIndent)"
+            fi
+        elif [[ "$libTrim" =~ ^(function[[:space:]]+[^[:space:]\(\)]+|[^[:space:]=\(\);\&\|\<\>\$\`\'\"]+[[:space:]]*\(\))[[:space:]]*(\(\))?[[:space:]]*(.*)$ ]]; then
+            # A function definition. Find the end of its body, unless it is
+            # all on one line.
+            libTrim=${BASH_REMATCH[3]%"${BASH_REMATCH[3]##*[![:space:]]}"}
+
+            case "$libTrim" in
+                "")
+                    libPending=true
+                    ;;
+
+                \{?*\} | \(?*\)) ;;
+
+                \{*)
+                    libEnd="$libIndent}"
+                    ;;
+
+                \(*)
+                    libEnd="$libIndent)"
+                    ;;
+
+                *)
+                    log::error "$libFile:$libNum: $libPkg: bpm bundle does not understand this function definition: $libTrim"
+
+                    return 1
+                    ;;
+            esac
+        elif [[ "$libTrim" =~ ^(if|then|elif|else|fi|case|esac|\;\;)([[:space:]\;]|$) ]]; then
+            case "${BASH_REMATCH[1]}" in
+                "case")
+                    libCase=$((libCase + 1))
+                    ;;
+
+                "esac")
+                    libCase=$((libCase - 1))
+                    ;;
+            esac
+        elif [[ "$libCase" -gt 0 && "$libTrim" =~ $libPatternRe ]]; then
+            # A pattern in a case block.
+            :
+        else
+            libStmt=$libLine
+            libStmtNum=$libNum
+        fi
+
+        if [[ -n "$libStmt" ]]; then
+            libStatus=0
+            bpm::bundleStatement "$libStmt" "$libFile:$libStmtNum: $libPkg" || libStatus=$?
+
+            case "$libStatus" in
+                0)
+                    libStmt=""
+                    ;;
+
+                3)
+                    # Continues on the next line.
+                    ;;
+
+                *)
+                    return 1
+                    ;;
+            esac
+        fi
+
+        if [[ -z "$libUses" && "$libTrim" != "#"* && "$libLine" =~ bpm::(include|isSourced)([^a-zA-Z]|$) ]]; then
+            libUses="$libFile:$libNum"
+        fi
+
+        printf '%s\n' "$libLine"
+    done < "$libFile"
+
+    if [[ -n "$libEnd" || -n "$libStmt" || -n "$libPending" ]]; then
+        log::error "$libFile: $libPkg: the end of a function or a statement was not found. bpm bundle expects a function's closing \"${libEnd:-\}}\" at the same indentation as its first line."
+
+        return 1
+    fi
+
+    if [[ -n "$libLegacy" ]]; then
+        log::warn "$libPkg: removed the lines that load bpm from $libInclude (line ${libLegacy#, }). Update $libPkg for bpm 2: list its dependencies in bpm.ini instead."
+    fi
+
+    if [[ -n "$libUses" ]]; then
+        log::warn "$libUses: $libPkg uses bpm::include or bpm::isSourced, which are not in a bundle."
+    fi
+}

@@ -101,13 +101,19 @@ unittest::case::bundle-is-sourced-without-bpm() {
     # From stdin, the project is found from the current folder.
     output=$(
         cd "$PROJECT" || exit 1
-        printf '%s\n' '. bpm' 'bpm::include string' | env -i HOME="$TEST_TMP/home" PATH=/usr/bin:/bin "$BASH" "$BUILT_BPM" bundle -o lib.bundled -
+        printf '%s\n' '. bpm' 'bpm::include string' | env -i HOME="$TEST_TMP/home" PATH=/usr/bin:/bin "$BASH" "$BUILT_BPM" bundle -o lib.bundled - 2> /dev/null
     ) || return 1
     # shellcheck disable=SC2016
-    output=$(cd "$TEST_TMP" && env -i PATH="$TEST_TMP/fake:/usr/bin:/bin" "$BASH" -c '. "$1"; string::toLower x ABC; echo "$x"; bpm::include unittest || echo "unittest is not bundled"' _ "$PROJECT/lib.bundled" 2>&1) || return 1
-    [[ "$output" == *"abc"* ]] || return 1
-    [[ "$output" == *"unittest is not bundled" ]] || return 1
-    [[ "$output" != *"fake"* ]]
+    output=$(cd "$TEST_TMP" && env -i PATH="$TEST_TMP/fake:/usr/bin:/bin" "$BASH" -c '. "$1"; string::toLower x ABC; echo "$x"; declare -F bpm::include || echo "no bpm::include"' _ "$PROJECT/lib.bundled" 2>&1) || return 1
+    [[ "$output" == $'abc\nno bpm::include' ]]
+}
+
+unittest::case::bundle-refuses-library-with-commands() {
+    local output
+
+    echo 'echo "loading"' >> "$PROJECT/bpm-modules/strict/libstrict"
+    output=$(runBuiltBpm bundle "$PROJECT/bin/tool" 2>&1) && return 1
+    [[ "$output" == *"bpm-modules/strict/libstrict:"*": strict: only definitions are allowed"* ]]
 }
 
 unittest::case::bundle-lists-packages() {

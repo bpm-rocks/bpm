@@ -32,11 +32,20 @@
 #   executable wrapper scripts. The wrappers will be created as
 #   `$BIN_DIR/$COMMAND_NAME`.
 #
+# * When the `[package]` section has `bpm=RANGE` and this bpm's version is
+#   not in that range, the package is removed again and this fails.
+# * A package without `bpm.ini` is installed with a warning: it has no
+#   include file, so `bpm::include` can not load it.
+#
+# When the package is already installed it is not changed. If the version
+# specifier is a range that the installed version is not in, this warns.
+#
 # This returns true (0) on success. Returns 1 if the package name is invalid,
-# if there is any issue downloading the package, if its include file or
-# programs can not be set up, or if a dependency fails to install.
+# if there is any issue downloading the package, if it needs a different
+# version of bpm, if its include file or programs can not be set up, or if a
+# dependency fails to install.
 bpm::installPackage() {
-    local dependency dependencies package packagePrefix result version
+    local dependency dependencies installed package packagePrefix result version
 
     # All packages are in lowercase. INI reading might return them in any
     # capitalization.
@@ -54,6 +63,11 @@ bpm::installPackage() {
     # See if it is already installed.
     if [[ -d "$1/$package" ]]; then
         log::debug "Package already installed: $package"
+        bpm::bundleIniValue installed "$1/$package" package version
+
+        if [[ -n "$installed" ]] && bpm::isVersionRange "$4" && ! semver::satisfies "$installed" "${4:-*}" 2> /dev/null; then
+            log::warn "$package $installed is already installed and is not in the range $4. Remove $1/$package and install again to change it."
+        fi
 
         return 0
     fi
@@ -77,7 +91,13 @@ bpm::installPackage() {
         log::debug "Loading package INI."
         ini::parse "$packagePrefix" "$(cat "$1/$package/bpm.ini")"
     else
-        log::debug "No package INI file. Faking an empty config."
+        log::warn "$package has no bpm.ini, so 'bpm::include $package' will not find it. Its files are in $1/$package. Ask its author to add a bpm.ini with [package] include=FILE (see the bpm README), or source the file from there."
+    fi
+
+    if ! bpm::checkBpmVersion "$packagePrefix" "$package"; then
+        rm -rf "${1:?}/${package:?}"
+
+        return 1
     fi
 
     # Install

@@ -7,8 +7,7 @@ bpm::help::bundle() {
 bpm bundle [--update] [--check] [-o FILE] SCRIPT
 
 Writes SCRIPT with all of the libraries it uses built in. The result runs
-without bpm, and never loads another bpm that may be in PATH. This is like
-running a C preprocessor on the bpm::include lines.
+without bpm, and never loads another bpm that may be in PATH.
 
 The project is the folder with bpm.ini in SCRIPT's folder or a parent. The
 packages in its [dependencies] section, and their dependencies, must be
@@ -18,11 +17,16 @@ the search for bpm.ini then starts in the current folder.
 
 The bundle starts with SCRIPT's #! line and a comment listing each bundled
 package with its version, where it was installed from and the SHA-256 of
-the downloaded archive. SCRIPT's first ". bpm" line is replaced by a small
-bpm::include and then each library, ordered so every library comes after
-the libraries it needs. bpm::include in the bundle succeeds for bundled
-libraries and fails with an error for any other. The output does not
+the downloaded archive. Then come the libraries, each after the libraries
+it needs, and then SCRIPT. A line in SCRIPT that is only "bpm::include
+NAME" is replaced by NAME and the libraries it needs that are not in the
+bundle yet; lines that only load bpm are removed. The output does not
 contain dates or paths, so bundling the same files gives the same bytes.
+
+A library may only define functions and variables. Commands at its top
+level, outside functions, are refused with the file and line. Lines that
+load bpm or include a library, from libraries made for bpm 1.x, are removed
+with a warning.
 
 Options:
 

@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# Checks that this bpm is in the range of bpm versions that a package works
+# with, the `bpm` key in the `[package]` section of its `bpm.ini`.
+#
+# $1 - INI prefix of the parsed `bpm.ini`.
+# $2 - Package name, for the error message.
+#
+# Examples
+#
+#   [package]
+#   bpm=>=2.0.0 <3.0.0
+#
+# Returns true (0) when there is no range or this bpm is in it. Returns 1
+# with an error message otherwise.
+bpm::checkBpmVersion() {
+    local range
+
+    ini::get range "$1" package bpm
+
+    if [[ -n "$range" ]] && ! semver::satisfies "${BPM_VERSION-}" "$range" 2> /dev/null; then
+        log::error "$2 needs bpm $range, but this is bpm ${BPM_VERSION-(unknown)}. Install a bpm in that range or a version of $2 that works with this bpm."
+
+        return 1
+    fi
+}

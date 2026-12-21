@@ -4,6 +4,14 @@
 #
 # Bundled packages, in load order:
 #
+#   sourced 1.0.0
+#     source: https://github.com/bpm-rocks/sourced/archive/refs/tags/1.0.0.tar.gz
+#     sha256: 54b932247db8f27204c4c7ebe2e15cdd8da0c7565576d73a27b39eb2c33b684d
+#
+#   semver 1.0.0
+#     source: https://github.com/bpm-rocks/semver/archive/refs/tags/1.0.0.tar.gz
+#     sha256: e17bd59680e9e327e3688dfbef04109da199f6cbe2f06ad097f37f4d5d3f171e
+#
 #   is 1.1.0
 #     source: https://github.com/bpm-rocks/is/archive/master.tar.gz
 #     sha256: a9e99dd41e3558e16410a50a4992afb75d436d814b57452532d59e6987b8e5c0
@@ -37,99 +45,52 @@
 #     sha256: b421f6b0d440ba1c9863585348c4ed345dd8112f474439d1db7284f9776f2a49
 
 # Bash Package Manager (BPM)
-BPM_VERSION="1.2.0"
+
+# Loading bpm again does nothing. Libraries made for bpm 1.x load it, and
+# must not replace functions that are already loaded.
+if [[ -n "${BPM_LOADED-}" ]] && sourced::isSourced 2> /dev/null; then
+    return 0
+fi
+
+BPM_VERSION="2.0.0"
 BPM_BUILD_DATE=""
 BPM_GLOBAL_PATH=/usr/lib/bpm-modules
 
-# Includes a library that was installed via `bpm install`.
+# Includes a library that was installed via `bpm install`, after the
+# libraries it depends on.
 #
 # $1 - Name of library to include.
 #
 # Starting at the current script's folder, this scans all parent folders
-# for a `bpm` directory that contains the include file for the
+# for a `bpm-modules` directory that contains the include file for the
 # library. If that fails to find a hit, then the user's installed libraries
 # and system installed libraries are checked. System libraries are looked up
 # in `$BPM_GLOBAL_PATH` and then in `/usr/lib/bpm`, which is where
-# `bpm install --global` puts them.
+# `bpm install --global` puts them. See `bpm::includeFrom` for how the
+# dependencies are loaded.
 #
 # Returns true (0) if the library loaded successfully. Returns 1 when unable
-# to locate the library, when the library doesn't `source` without errors, or
-# when the name has characters other than letters, numbers, `_` and `-`.
-# Returns 2 if no module name is specified.
+# to locate the library or a dependency, when one doesn't `source` without
+# errors, when one needs a different version of bpm, or when the name has
+# characters other than letters, numbers, `_` and `-`. Returns 2 if no
+# module name is specified.
 bpm::include() {
-    local cachedVarName dir oldPwd
+    local bpmIncDir
 
-    if [[ -z "${1-}" ]]; then
-        echo "No module name specified." >&2
+    # Like `dirname`, without running a program.
+    bpmIncDir=${BASH_SOURCE[1]-}
 
-        return 2
-    fi
-
-    # The name becomes part of a variable name and of file paths.
-    if [[ "$1" == *[!a-zA-Z0-9_-]* ]]; then
-        echo "Invalid module name: $1" >&2
-
-        return 1
-    fi
-
-    cachedVarName="bpm_include_$1"
-    cachedVarName=${cachedVarName//-/_}
-
-    if [[ -n "${!cachedVarName-}" ]]; then
-        # Already loaded
-        return 0
-    fi
-
-    # This next block is equivalent to shelling out to call `dirname`, but
-    # is roughly twice as fast. It changes things like "file" into ".", but
-    # anything with paths ("./file", "../file", "/dir/file") have the last
-    # slash removed as well as everything afterwards.
-    #
-    # Do not use path::dirname because that library hasn't been loaded yet.
-    dir=${BASH_SOURCE[1]}
-
-    if [[ "$dir" == */* ]]; then
-        dir=${dir%/*}
+    if [[ "$bpmIncDir" == */* ]]; then
+        bpmIncDir=${bpmIncDir%/*}
     else
-        dir=.
+        bpmIncDir=.
     fi
 
-    # Resolve ".." and similar things into a full path. Much faster than
-    # the alternative: `dir="$(cd "$dir"; pwd)"`
-    # Please pay special attention to the extra slash at the end of $dir.
-    oldPwd=$PWD
-    cd "$dir" || return 1
-    dir="$PWD/"
-    cd "$oldPwd" || return 1
-
-    # Scan every folder and their parents until we're at the root.
-    # This loop is a bit weird because we started with an extra slash added
-    # to $dir. That lets us remove the last element from $dir with each loop
-    # and still scan the root directory when we run out of other parents.
-    while [[ -n "$dir" ]]; do
-        dir=${dir%/*}
-
-        bpm::includeAttempt "$cachedVarName" "$dir/bpm-modules/.include/$1" && return 0
-    done
-
-    # Check in a user's module folder.
-    bpm::includeAttempt "$cachedVarName" ~/.bpm/.include/"$1" && return 0
-
-    # Check for a library on the system.
-    # Could use ${BASH_SOURCE[0]} for the location of bpm if we want to use
-    # a relative path.
-    bpm::includeAttempt "$cachedVarName" "$BPM_GLOBAL_PATH/.include/$1" && return 0
-
-    # Check where `bpm install --global` puts libraries.
-    bpm::includeAttempt "$cachedVarName" "${BPM_GLOBAL_INSTALL_PATH:-/usr/lib/bpm}/.include/$1" && return 0
-
-    echo "BPM include not found: $1" >&2
-
-    return 1
+    bpm::includeFrom "${bpmIncDir:-/}" "${1-}"
 }
 
 
-# Tries to include a library at a given path. Used strictly by bpm::include
+# Tries to include a library at a given path. Used by bpm::includeFrom
 # to attempt to load a module.
 #
 # $1 - Variable to assign if the library is loaded.
@@ -149,63 +110,735 @@ bpm::includeAttempt() {
 }
 
 
-# Determine if the script is being sourced.
+# Includes a library, searching from a given folder. Used by `bpm::include`.
 #
-# Examples
+# $1 - Folder to start searching from.
+# $2 - Name of library to include.
 #
-#   mycommand() {
-#       # This function can be sourced or executed as a command.
-#   }
+# The library's `bpm.ini` is read first. When its `[package]` section has
+# `bpm=RANGE` and this bpm's version is not in that range, nothing is
+# loaded. Otherwise each package in its `[dependencies]` section is
+# included, in the order listed, searching from the library's own folder,
+# and then the library itself. Every library is loaded once: a library that
+# is already loaded, or is being loaded (a dependency cycle), is skipped.
+# A dependency that is installed next to the library but has no include file
+# (a package with only programs) is skipped too.
 #
-#   if bpm::isSourced; then
-#       mycommand "$@"
-#   fi
+# Libraries made for bpm 1.x load bpm and their dependencies themselves.
+# That still works: loading bpm again and including a loaded library do
+# nothing.
 #
-# Returns true (0) when sourced, false otherwise.
-bpm::isSourced() {
-    [[ "${FUNCNAME[1]-}" == "source" ]]
-}
+# The local variables start with `bpmInc` because the library is sourced
+# while this function runs, and an assignment in the library to a name that
+# is local here would be lost.
+#
+# Returns true (0) on success. Returns 1 when the library or a dependency
+# can not be found or loaded, or the name is invalid. Returns 2 when no name
+# is given.
+bpm::includeFrom() {
+    local bpmIncDep bpmIncDeps bpmIncFile bpmIncKey bpmIncLine bpmIncNocase bpmIncOldPwd bpmIncPkg bpmIncRange bpmIncSearch bpmIncSection bpmIncVar
 
-
-# Do not execute anything further when we are sourced.
-bpm::isSourced && return
-
-# "bpm bundle" puts the libraries from bpm.ini's [dependencies] here, in the
-# order they need to load.
-# --- bpm bundle: loader ---
-# bpm::include for this bundle. The libraries are already loaded, so it
-# only checks that the library was bundled. It never looks for other files
-# and never loads another bpm.
-bpm::include() {
-    local bpmBundleVar
-
-    if [[ -z "${1-}" ]]; then
+    if [[ -z "${2-}" ]]; then
         echo "No module name specified." >&2
 
         return 2
     fi
 
-    if [[ "$1" != *[!a-zA-Z0-9_-]* ]]; then
-        bpmBundleVar="bpm_include_$1"
-        bpmBundleVar=${bpmBundleVar//-/_}
+    # The name becomes part of a variable name and of file paths.
+    if [[ "$2" == *[!a-zA-Z0-9_-]* ]]; then
+        echo "Invalid module name: $2" >&2
 
-        if [[ -n "${!bpmBundleVar-}" ]]; then
-            return 0
-        fi
+        return 1
     fi
 
-    echo "BPM include not bundled: $1 (add it to [dependencies] in bpm.ini and run 'bpm bundle' again)" >&2
+    bpmIncVar="bpm_include_${2//-/_}"
 
+    if [[ -n "${!bpmIncVar-}" ]]; then
+        # Already loaded, or being loaded.
+        return 0
+    fi
+
+    # Resolve ".." and similar things into a full path. Much faster than
+    # `$(cd "$1"; pwd)`. The extra slash at the end lets the loop below
+    # remove one folder each time and still check the root folder.
+    bpmIncOldPwd=$PWD
+    cd "$1" || return 1
+    bpmIncSearch="$PWD/"
+    cd "$bpmIncOldPwd" || return 1
+    bpmIncFile=""
+
+    while [[ -n "$bpmIncSearch" && -z "$bpmIncFile" ]]; do
+        bpmIncSearch=${bpmIncSearch%/*}
+
+        if [[ -f "$bpmIncSearch/bpm-modules/.include/$2" ]]; then
+            bpmIncFile="$bpmIncSearch/bpm-modules/.include/$2"
+        fi
+    done
+
+    # Then the user's libraries, the system's libraries and where
+    # `bpm install --global` puts libraries.
+    for bpmIncSearch in ~/.bpm "${BPM_GLOBAL_PATH-}" "${BPM_GLOBAL_INSTALL_PATH:-/usr/lib/bpm}"; do
+        if [[ -z "$bpmIncFile" && -f "$bpmIncSearch/.include/$2" ]]; then
+            bpmIncFile="$bpmIncSearch/.include/$2"
+        fi
+    done
+
+    if [[ -z "$bpmIncFile" ]]; then
+        echo "BPM include not found: $2" >&2
+
+        return 1
+    fi
+
+    # Mark it first, so a dependency cycle stops here.
+    printf -v "$bpmIncVar" '%s' "$bpmIncFile"
+    bpmIncPkg="${bpmIncFile%/.include/*}/$2"
+    bpmIncDeps=()
+    bpmIncRange=""
+
+    # Read [dependencies] and [package] bpm from bpm.ini. Section names and
+    # keys are not case sensitive.
+    if [[ -f "$bpmIncPkg/bpm.ini" ]]; then
+        bpmIncNocase=-u
+        shopt -q nocasematch && bpmIncNocase=-s
+        shopt -s nocasematch
+        bpmIncSection=""
+
+        while IFS= read -r bpmIncLine || [[ -n "$bpmIncLine" ]]; do
+            bpmIncLine=${bpmIncLine#"${bpmIncLine%%[![:space:]]*}"}
+            bpmIncLine=${bpmIncLine%"${bpmIncLine##*[![:space:]]}"}
+
+            case "$bpmIncLine" in
+                \[*\])
+                    bpmIncSection=${bpmIncLine:1:${#bpmIncLine}-2}
+                    ;;
+
+                [\;\#]* | "") ;;
+
+                *=*)
+                    bpmIncKey=${bpmIncLine%%=*}
+                    bpmIncKey=${bpmIncKey%"${bpmIncKey##*[![:space:]]}"}
+
+                    if [[ "$bpmIncSection" == dependencies ]]; then
+                        bpmIncDeps[${#bpmIncDeps[@]}]=$bpmIncKey
+                    elif [[ "$bpmIncSection" == package && "$bpmIncKey" == bpm ]]; then
+                        bpmIncRange=${bpmIncLine#*=}
+                        bpmIncRange=${bpmIncRange#"${bpmIncRange%%[![:space:]]*}"}
+                    fi
+                    ;;
+            esac
+        done < "$bpmIncPkg/bpm.ini"
+
+        shopt "$bpmIncNocase" nocasematch
+    fi
+
+    if [[ -n "$bpmIncRange" ]] && ! semver::satisfies "${BPM_VERSION-}" "$bpmIncRange"; then
+        echo "BPM include $2 needs bpm $bpmIncRange, but this is bpm ${BPM_VERSION-(unknown)}. Install a bpm in that range or a version of $2 that works with this bpm." >&2
+        unset "$bpmIncVar"
+
+        return 1
+    fi
+
+    for bpmIncDep in ${bpmIncDeps[@]+"${bpmIncDeps[@]}"}; do
+        # Package folders are always lowercase.
+        if [[ "$bpmIncDep" == *[ABCDEFGHIJKLMNOPQRSTUVWXYZ]* ]]; then
+            bpmIncDep=$(tr ABCDEFGHIJKLMNOPQRSTUVWXYZ abcdefghijklmnopqrstuvwxyz <<< "$bpmIncDep")
+        fi
+
+        if [[ -d "${bpmIncFile%/.include/*}/$bpmIncDep" && ! -f "${bpmIncFile%/.include/*}/.include/$bpmIncDep" ]]; then
+            continue
+        fi
+
+        if ! bpm::includeFrom "$bpmIncPkg" "$bpmIncDep"; then
+            echo "BPM include $2 needs $bpmIncDep, which could not be loaded." >&2
+            unset "$bpmIncVar"
+
+            return 1
+        fi
+    done
+
+    if ! bpm::includeAttempt "$bpmIncVar" "$bpmIncFile"; then
+        unset "$bpmIncVar"
+
+        return 1
+    fi
+}
+
+
+# The loader uses semver to check "bpm=" in a library's bpm.ini. These two
+# libraries are small and only define functions.
+
+# --- bpm bundle: sourced 1.0.0, libsourced ---
+#!/usr/bin/env bash
+# Tells whether a Bash file was sourced or run as a program. This file only
+# defines a function, so it can be sourced directly, included with bpm, or
+# copied into a script made with "bpm bundle".
+
+
+# Succeeds (returns 0) when the code calling it belongs to a file that was
+# sourced, and fails (returns 1) when that file is the program being run.
+#
+# It walks the FUNCNAME stack. Sourcing a file adds a "source" frame; the
+# program that Bash runs sits on Bash's own bottom "main" frame. The nearest
+# of the two wins, so the answer is about the file that holds the calling
+# code, even from inside functions.
+#
+# Examples
+#
+#   main() {
+#       echo "Hello"
+#   }
+#
+#   sourced::isSourced || main "$@"
+#
+# Returns 0 when sourced, 1 when run.
+sourced::isSourced() {
+    local i=1 last=$((${#FUNCNAME[@]} - 1))
+
+    while [[ "$i" -le "$last" ]]; do
+        case "${FUNCNAME[$i]}" in
+            source)
+                return 0
+                ;;
+
+            main)
+                # Only Bash's own bottom frame counts, not a user function
+                # named "main".
+                [[ "$i" -eq "$last" ]] && return 1
+                ;;
+        esac
+
+        i=$((i + 1))
+    done
+
+    # No file frame, such as "bash < script": being run.
     return 1
 }
 
-# Returns true (0) when the calling file is being sourced.
-bpm::isSourced() {
-    [[ "${FUNCNAME[1]-}" == "source" ]]
+# --- bpm bundle: end of bundled libraries ---
+
+# --- bpm bundle: semver 1.0.0, libsemver ---
+#!/usr/bin/env bash
+# Semantic Versioning 2.0.0 (https://semver.org/) in pure Bash: validate and
+# compare versions, and match them against npm-style ranges. Only Bash
+# builtins are used, so this works in Bash 3.2 and newer without any other
+# program. This file only defines functions.
+
+
+# Internal. Checks that a major, minor or patch number in a range is at most
+# 9007199254740991 (2^53 - 1), the same limit as npm. This keeps the
+# arithmetic for ranges such as "^1.2.3" safe. Versions themselves are
+# compared as text, so their numbers can be of any size.
+#
+# $1 - Number without leading zeros.
+#
+# Returns 0 when the number is small enough, 1 otherwise.
+semver::_isSafeNumber() {
+    [[ "${#1}" -lt 16 ]] || [[ "${#1}" -eq 16 && "$1" -le 9007199254740991 ]]
 }
 
+
+# Internal. Sets the parts of the regular expressions that the caller should
+# make local: "id" (one prerelease identifier) and "build" (build metadata
+# without the "+"). Letters and digits are listed one by one because ranges
+# such as [a-z] can match other letters, such as "é", in some locales.
+semver::_patterns() {
+    local d=0123456789 l=ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz
+
+    id="(0|[123456789][$d]*|[$d]*[$l-][$d$l-]*)"
+    build="[$d$l-]+(\\.[$d$l-]+)*"
+}
+
+
+# Internal. Parses a version. Leading "v" is allowed and build metadata
+# ("+...") is dropped. Sets these variables, which the caller should make
+# local: semverMajor, semverMinor, semverPatch and semverPre (the prerelease
+# part without the "-", empty when there is none).
+#
+# $1 - Version, such as "1.2.3", "v1.2.3-beta.1" or "1.2.3+build.5".
+#
+# Returns 0 when the version is valid, 1 otherwise.
+semver::_parse() {
+    local id build num='(0|[123456789][0123456789]*)' re
+
+    semver::_patterns
+    re="^v?$num\\.$num\\.$num(-($id(\\.$id)*))?(\\+$build)?\$"
+
+    [[ "$1" =~ $re ]] || return 1
+    semverMajor=${BASH_REMATCH[1]}
+    semverMinor=${BASH_REMATCH[2]}
+    semverPatch=${BASH_REMATCH[3]}
+    semverPre=${BASH_REMATCH[5]}
+}
+
+
+# Internal. Compares two numbers without leading zeros, of any length.
+#
+# $1 - First number.
+# $2 - Second number.
+#
+# Returns 0 when equal, 1 when the first is lower, 3 when it is higher.
+semver::_compareNumbers() {
+    if [[ "${#1}" -ne "${#2}" ]]; then
+        [[ "${#1}" -lt "${#2}" ]] && return 1
+
+        return 3
+    fi
+
+    [[ "$1" < "$2" ]] && return 1
+    [[ "$1" > "$2" ]] && return 3
+
+    return 0
+}
+
+
+# Internal. Compares two prerelease identifiers that are not numbers, in
+# ASCII order. Uses a lookup string so the locale does not matter.
+#
+# $1 - First identifier, made of 0-9, A-Z, a-z and "-".
+# $2 - Second identifier.
+#
+# Returns 0 when equal, 1 when the first is lower, 3 when it is higher.
+semver::_compareText() {
+    local i=0 a b order='-0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz'
+
+    while [[ "$i" -lt "${#1}" && "$i" -lt "${#2}" ]]; do
+        a=${order%%"${1:i:1}"*}
+        b=${order%%"${2:i:1}"*}
+
+        if [[ "${#a}" -ne "${#b}" ]]; then
+            [[ "${#a}" -lt "${#b}" ]] && return 1
+
+            return 3
+        fi
+
+        i=$((i + 1))
+    done
+
+    semver::_compareNumbers "${#1}" "${#2}"
+}
+
+
+# Internal. Compares two prerelease parts (without the "-") as described in
+# section 11 of Semantic Versioning 2.0.0. An empty part (a normal version)
+# is higher than any prerelease.
+#
+# $1 - First prerelease, such as "alpha.1", or empty.
+# $2 - Second prerelease, or empty.
+#
+# Returns 0 when equal, 1 when the first is lower, 3 when it is higher.
+semver::_comparePre() {
+    local a=$1 b=$2 x y
+
+    [[ "$a" == "$b" ]] && return 0
+    [[ -z "$a" ]] && return 3
+    [[ -z "$b" ]] && return 1
+
+    while true; do
+        x=${a%%.*}
+        y=${b%%.*}
+
+        if [[ "$x" != "$y" ]]; then
+            # Numbers are lower than identifiers with letters or "-".
+            if [[ "$x" != *[!0123456789]* ]]; then
+                [[ "$y" != *[!0123456789]* ]] || return 1
+                semver::_compareNumbers "$x" "$y"
+
+                return
+            fi
+
+            [[ "$y" != *[!0123456789]* ]] && return 3
+            semver::_compareText "$x" "$y"
+
+            return
+        fi
+
+        # Same identifiers so far: the shorter list is lower.
+        [[ "$a" == *.* ]] || return 1
+        [[ "$b" == *.* ]] || return 3
+        a=${a#*.}
+        b=${b#*.}
+    done
+}
+
+
+# Internal. Compares two versions. Build metadata is ignored.
+#
+# $1 - First version.
+# $2 - Second version.
+#
+# Returns 0 when equal, 1 when the first is lower, 3 when it is higher and 2
+# (with a message on stderr) when a version is not valid.
+semver::_compare() {
+    local aMajor aMinor aPatch aPre semverMajor semverMinor semverPatch semverPre
+
+    if ! semver::_parse "$1"; then
+        echo "semver: invalid version: $1" >&2
+
+        return 2
+    fi
+
+    aMajor=$semverMajor
+    aMinor=$semverMinor
+    aPatch=$semverPatch
+    aPre=$semverPre
+
+    if ! semver::_parse "$2"; then
+        echo "semver: invalid version: $2" >&2
+
+        return 2
+    fi
+
+    semver::_compareNumbers "$aMajor" "$semverMajor" || return
+    semver::_compareNumbers "$aMinor" "$semverMinor" || return
+    semver::_compareNumbers "$aPatch" "$semverPatch" || return
+    semver::_comparePre "$aPre" "$semverPre"
+}
+
+
+# Internal. Turns one range item, such as "^1.2.3", ">=1.2" or "1.x", into
+# simple comparators and adds them to the caller's "comparators" array as
+# "OPERATOR VERSION", where OPERATOR is =, <, <=, > or >=. Adds nothing
+# when the item matches any version.
+#
+# $1 - Range item.
+#
+# Returns 0 when the item is valid, 1 otherwise.
+semver::_comparators() {
+    local op='' major minor patch pre low='' high='' \
+        id build xr='(0|[123456789][0123456789]*|[xX*])' re
+
+    semver::_patterns
+    re="^v?$xr(\\.$xr(\\.$xr(-($id(\\.$id)*))?(\\+$build)?)?)?\$"
+
+    case "$1" in
+        '>='* | '<='*)
+            op=${1:0:2}
+            ;;
+
+        '>'* | '<'* | '='* | '^'* | '~'*)
+            op=${1:0:1}
+            ;;
+    esac
+
+    [[ "${1:${#op}}" =~ $re ]] || return 1
+
+    # Wildcards and missing parts become empty.
+    major=${BASH_REMATCH[1]//[xX*]/}
+    minor=${BASH_REMATCH[3]//[xX*]/}
+    patch=${BASH_REMATCH[5]//[xX*]/}
+    pre=${BASH_REMATCH[7]}
+
+    # After a wildcard, everything must be a wildcard. A prerelease needs a
+    # full version.
+    [[ -n "$major" || -z "$minor" ]] || return 1
+    [[ -n "$minor" || -z "$patch" ]] || return 1
+    [[ -n "$patch" || -z "$pre" ]] || return 1
+
+    for low in "$major" "$minor" "$patch"; do
+        [[ -z "$low" ]] || semver::_isSafeNumber "$low" || return 1
+    done
+
+    if [[ -z "$major" ]]; then
+        # "*", "x" and friends: ">*" and "<*" match nothing, the rest any.
+        case "$op" in
+            '>' | '<')
+                comparators[${#comparators[@]}]="< 0.0.0-0"
+                ;;
+        esac
+
+        return 0
+    fi
+
+    low=$major.${minor:-0}.${patch:-0}${pre:+-$pre}
+
+    if [[ -z "$minor" ]]; then
+        high=$((major + 1)).0.0-0
+    elif [[ -z "$patch" ]]; then
+        high=$major.$((minor + 1)).0-0
+    fi
+
+    case "$op" in
+        '^')
+            if [[ "$major" != 0 || -z "$minor" ]]; then
+                high=$((major + 1)).0.0-0
+            elif [[ "$minor" != 0 || -z "$patch" ]]; then
+                high=0.$((minor + 1)).0-0
+            else
+                high=0.0.$((patch + 1))-0
+            fi
+
+            comparators[${#comparators[@]}]=">= $low"
+            comparators[${#comparators[@]}]="< $high"
+            ;;
+
+        '~')
+            if [[ -n "$minor" ]]; then
+                high=$major.$((minor + 1)).0-0
+            fi
+
+            comparators[${#comparators[@]}]=">= $low"
+            comparators[${#comparators[@]}]="< $high"
+            ;;
+
+        '>')
+            if [[ -n "$patch" ]]; then
+                comparators[${#comparators[@]}]="> $low"
+            else
+                comparators[${#comparators[@]}]=">= ${high%-0}"
+            fi
+            ;;
+
+        '>=')
+            comparators[${#comparators[@]}]=">= $low"
+            ;;
+
+        '<')
+            if [[ -n "$patch" ]]; then
+                comparators[${#comparators[@]}]="< $low"
+            else
+                comparators[${#comparators[@]}]="< $low-0"
+            fi
+            ;;
+
+        '<=')
+            if [[ -n "$patch" ]]; then
+                comparators[${#comparators[@]}]="<= $low"
+            else
+                comparators[${#comparators[@]}]="< $high"
+            fi
+            ;;
+
+        *)
+            # Exact, with or without "=".
+            if [[ -n "$patch" ]]; then
+                comparators[${#comparators[@]}]="= $low"
+            else
+                comparators[${#comparators[@]}]=">= $low"
+                comparators[${#comparators[@]}]="< $high"
+            fi
+            ;;
+    esac
+}
+
+
+# Compares two versions, following Semantic Versioning 2.0.0. Build metadata
+# ("+...") is ignored and a leading "v" is allowed.
+#
+# $1 - Name of the variable to set to -1 (A is lower), 0 (same precedence)
+#      or 1 (A is higher).
+# $2 - Version A.
+# $3 - Version B.
+#
+# Examples
+#
+#   semver::compare result 1.2.3 1.10.0
+#   echo "$result"  # -1
+#
+#   semver::compare result 1.0.0 1.0.0-rc.1
+#   echo "$result"  # 1
+#
+# Returns 0 on success. Returns 2 with a message on stderr when a version or
+# the variable name is not valid; the variable is then not changed.
+semver::compare() {
+    # No local variables here: they could hide the caller's variable. The
+    # letters are listed one by one, as in semver::_patterns.
+    if [[ ! "${1-}" =~ ^[_ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz][_0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz]*$ ]]; then
+        echo "semver::compare: invalid variable name: ${1-}" >&2
+
+        return 2
+    fi
+
+    if semver::_compare "${2-}" "${3-}"; then
+        printf -v "$1" '%s' 0
+    else
+        case "$?" in
+            1)
+                printf -v "$1" '%s' -1
+                ;;
+
+            3)
+                printf -v "$1" '%s' 1
+                ;;
+
+            *)
+                return 2
+                ;;
+        esac
+    fi
+}
+
+
+# Checks whether a string is a valid Semantic Versioning 2.0.0 version. A
+# leading "v" is allowed, and so is build metadata ("+...").
+#
+# $1 - Version to check.
+#
+# Examples
+#
+#   semver::isValid 1.2.3-beta.1+build.5  # Valid
+#   semver::isValid v1.2.3                # Valid
+#   semver::isValid 1.2                   # Not valid
+#
+# Returns 0 when valid, 1 otherwise.
+semver::isValid() {
+    local semverMajor semverMinor semverPatch semverPre
+
+    semver::_parse "${1-}"
+}
+
+
+# Checks whether a version is in a range. Ranges work like npm's:
+#
+#   1.2.3  =1.2.3      Exactly this version (build metadata ignored).
+#   >1.2.3 >=1.2.3     Higher; higher or equal.
+#   <1.2.3 <=1.2.3     Lower; lower or equal.
+#   ^1.2.3             Same major version (>=1.2.3 <2.0.0). Below 1.0.0,
+#                      same minor (^0.2.3: <0.3.0), below 0.1.0 same patch
+#                      (^0.0.3: <0.0.4).
+#   ~1.2.3             Same minor version (>=1.2.3 <1.3.0).
+#   1.x 1.2.x * 1 1.2  Wildcards and partial versions (* or empty: any).
+#   A B                Space-separated items must all match.
+#   A || B             Either side may match.
+#
+# A version with a prerelease, such as 1.2.3-beta, only matches when one
+# item of the same "||" side has a prerelease on the same major, minor and
+# patch (1.2.3), as in npm. So ">1.2.3-alpha" matches 1.2.3-beta, but
+# ">1.2.2" and "*" do not.
+#
+# $1 - Version.
+# $2 - Range.
+#
+# Examples
+#
+#   semver::satisfies 1.4.2 '^1.2.0'               # Yes
+#   semver::satisfies 2.0.0 '>=1.0.0 <2.0.0'       # No
+#   semver::satisfies 0.3.0 '^0.2.0 || ^0.3.0'     # Yes
+#
+# Returns 0 when the version is in the range, 1 when it is not, and 2 with
+# a message on stderr when the version or the range is not valid.
+semver::satisfies() {
+    local semverMajor semverMinor semverPatch semverPre version core \
+        rest side found=1 matches i item op target status comparators items
+
+    if ! semver::_parse "${1-}"; then
+        echo "semver: invalid version: ${1-}" >&2
+
+        return 2
+    fi
+
+    version=$1
+    core=$semverMajor.$semverMinor.$semverPatch
+    rest=${2-}
+
+    if [[ "$rest" == *$'\n'* ]]; then
+        echo "semver: invalid range: $rest" >&2
+
+        return 2
+    fi
+
+    # Every side of "||" is checked, so an invalid range is always reported.
+    while true; do
+        side=${rest%%"||"*}
+        comparators=()
+        items=()
+        side=${side//$'\t'/ }
+
+        # Split on spaces without word splitting, which would expand "*".
+        while true; do
+            side=${side#"${side%%[! ]*}"}
+            [[ -n "$side" ]] || break
+            item=${side%% *}
+            items[${#items[@]}]=$item
+            side=${side#"$item"}
+        done
+
+        i=0
+
+        while [[ "$i" -lt "${#items[@]}" ]]; do
+            item=${items[i]}
+
+            # Hyphen range "A - B" means ">=A <=B". Neither side has an operator.
+            if [[ "${items[i + 1]-}" == - && -n "${items[i + 2]-}" ]]; then
+                case "$item${items[i + 2]}" in
+                    *[\<\>=^~]*) ;;
+                    *)
+                        items[i + 2]="<=${items[i + 2]}"
+                        item=">=$item"
+                        i=$((i + 1))
+                        ;;
+                esac
+            fi
+
+            # Allow a space after the operator, as in ">= 1.2.3".
+            case "$item" in
+                '>' | '>=' | '<' | '<=' | '=' | '^' | '~')
+                    i=$((i + 1))
+                    item=$item${items[i]-}
+                    ;;
+            esac
+
+            if ! semver::_comparators "$item"; then
+                echo "semver: invalid range: ${2-}" >&2
+
+                return 2
+            fi
+
+            i=$((i + 1))
+        done
+
+        if [[ "$found" -ne 0 ]]; then
+            matches=true
+
+            # A prerelease needs a comparator with a prerelease on the same
+            # major.minor.patch.
+            if [[ -n "$semverPre" ]]; then
+                matches=false
+
+                for item in ${comparators[@]+"${comparators[@]}"}; do
+                    target=${item#* }
+
+                    if [[ "$target" == "$core"-* ]]; then
+                        matches=true
+                    fi
+                done
+            fi
+
+            for item in ${comparators[@]+"${comparators[@]}"}; do
+                op=${item%% *}
+                target=${item#* }
+                semver::_compare "$version" "$target" && status=0 || status=$?
+
+                case "$op:$status" in
+                    '=:0' | '<:1' | '<=:0' | '<=:1' | '>:3' | '>=:0' | '>=:3')
+                        ;;
+
+                    *)
+                        matches=false
+                        ;;
+                esac
+            done
+
+            if [[ "$matches" == true ]]; then
+                found=0
+            fi
+        fi
+
+        [[ "$rest" == *"||"* ]] || break
+        rest=${rest#*"||"}
+    done
+
+    return "$found"
+}
+
+# --- bpm bundle: end of bundled libraries ---
+
+# Do not execute anything further when we are sourced.
+BPM_LOADED=true
+sourced::isSourced && return
+
+# The other libraries in bpm.ini, which the rest of bpm needs.
+
 # --- bpm bundle: is 1.1.0, libis ---
-bpm_include_is=bundled
 #!/usr/bin/env bash
 
 # Internal. Determine if the argument is a plain variable name: a letter or
@@ -354,7 +987,6 @@ is::set() {
 }
 
 # --- bpm bundle: assign 1.2.0, libassign ---
-bpm_include_assign=bundled
 #!/usr/bin/env bash
 
 # Variable Names
@@ -372,7 +1004,6 @@ bpm_include_assign=bundled
 
 # bpm is found on PATH at runtime, so ShellCheck can not follow it.
 # shellcheck disable=SC1091
-bpm::include is
 
 # Send an array as a variable up to caller of a function. It is best used
 # with some odd syntax as shown in the example, which preserves empty arrays.
@@ -561,13 +1192,13 @@ assign::value() {
     printf -v "$1" '%s' "${2-}"
 }
 
+# --- bpm bundle: end of bundled libraries ---
+
 # --- bpm bundle: strict 1.0.2, libstrict ---
-bpm_include_strict=bundled
 #!/usr/bin/env bash
 
 # bpm is found on PATH at runtime, so ShellCheck can not follow it.
 # shellcheck disable=SC1091
-bpm::include assign
 
 # Check if errors are ignored. Be careful, calling this function inside of
 # a conditional will completely change the answer.
@@ -830,13 +1461,10 @@ strict::run() {
 }
 
 # --- bpm bundle: array 1.1.1, libarray ---
-bpm_include_array=bundled
 #!/usr/bin/env bash
 
 # bpm is found on PATH at runtime, so ShellCheck can not follow it.
 # shellcheck disable=SC1091
-bpm::include assign
-bpm::include strict
 
 
 # Determines if a value is in an array.
@@ -1033,12 +1661,10 @@ array::join() {
 }
 
 # --- bpm bundle: string 1.2.5, libstring ---
-bpm_include_string=bundled
 #!/usr/bin/env bash
 
 # bpm is found on PATH at runtime, so ShellCheck can not follow it.
 # shellcheck disable=SC1091
-bpm::include assign
 
 
 # Convert a string into a safely quoted string that's safe to pass around as an
@@ -4058,15 +4684,10 @@ string::trimStrings() {
 
 
 # --- bpm bundle: ini 1.2.1, libini ---
-bpm_include_ini=bundled
 #!/usr/bin/env bash
 
 # bpm is found on PATH at runtime, so ShellCheck can not follow it.
 # shellcheck disable=SC1091
-bpm::include array
-bpm::include assign
-bpm::include string
-bpm::include is
 
 
 # Retrieves a list of sections, list of keys, or a key's value.
@@ -4499,8 +5120,9 @@ ini::toString() {
     local "$1" && assign::value "$1" "$result"
 }
 
+# --- bpm bundle: end of bundled libraries ---
+
 # --- bpm bundle: log 1.0.1, liblog ---
-bpm_include_log=bundled
 #!/usr/bin/env bash
 
 # bpm is found on PATH at runtime, so ShellCheck can not follow it.
@@ -4509,8 +5131,6 @@ bpm_include_log=bundled
 # each of them, so ShellCheck's warnings about subshell changes being lost are
 # false positives.
 # shellcheck disable=SC2030,SC2031
-bpm::include array
-bpm::include string
 
 # This logging function helps diagnose errors or provide additional details
 # about what's happening in your scripts.  Use this to log every action that is
@@ -4805,14 +5425,13 @@ log::warn() {
     )
 }
 
+# --- bpm bundle: end of bundled libraries ---
+
 # --- bpm bundle: path 1.0.1, libpath ---
-bpm_include_path=bundled
 #!/usr/bin/env bash
 
 # bpm is found on PATH at runtime, so ShellCheck can not follow it.
 # shellcheck disable=SC1091
-bpm::include assign
-bpm::include log
 
 
 # Resolves a directory. If you are given a relative path, this turns it into
@@ -5037,135 +5656,6 @@ path::findParentContaining() {
 
 # --- bpm bundle: end of bundled libraries ---
 
-# The bundle's bpm::include only knows the bundled libraries. Load the real
-# one again, so commands that "bpm run" evaluates in this shell can still
-# include installed libraries, as they could before bpm 1.2.0.
-# Includes a library that was installed via `bpm install`.
-#
-# $1 - Name of library to include.
-#
-# Starting at the current script's folder, this scans all parent folders
-# for a `bpm` directory that contains the include file for the
-# library. If that fails to find a hit, then the user's installed libraries
-# and system installed libraries are checked. System libraries are looked up
-# in `$BPM_GLOBAL_PATH` and then in `/usr/lib/bpm`, which is where
-# `bpm install --global` puts them.
-#
-# Returns true (0) if the library loaded successfully. Returns 1 when unable
-# to locate the library, when the library doesn't `source` without errors, or
-# when the name has characters other than letters, numbers, `_` and `-`.
-# Returns 2 if no module name is specified.
-bpm::include() {
-    local cachedVarName dir oldPwd
-
-    if [[ -z "${1-}" ]]; then
-        echo "No module name specified." >&2
-
-        return 2
-    fi
-
-    # The name becomes part of a variable name and of file paths.
-    if [[ "$1" == *[!a-zA-Z0-9_-]* ]]; then
-        echo "Invalid module name: $1" >&2
-
-        return 1
-    fi
-
-    cachedVarName="bpm_include_$1"
-    cachedVarName=${cachedVarName//-/_}
-
-    if [[ -n "${!cachedVarName-}" ]]; then
-        # Already loaded
-        return 0
-    fi
-
-    # This next block is equivalent to shelling out to call `dirname`, but
-    # is roughly twice as fast. It changes things like "file" into ".", but
-    # anything with paths ("./file", "../file", "/dir/file") have the last
-    # slash removed as well as everything afterwards.
-    #
-    # Do not use path::dirname because that library hasn't been loaded yet.
-    dir=${BASH_SOURCE[1]}
-
-    if [[ "$dir" == */* ]]; then
-        dir=${dir%/*}
-    else
-        dir=.
-    fi
-
-    # Resolve ".." and similar things into a full path. Much faster than
-    # the alternative: `dir="$(cd "$dir"; pwd)"`
-    # Please pay special attention to the extra slash at the end of $dir.
-    oldPwd=$PWD
-    cd "$dir" || return 1
-    dir="$PWD/"
-    cd "$oldPwd" || return 1
-
-    # Scan every folder and their parents until we're at the root.
-    # This loop is a bit weird because we started with an extra slash added
-    # to $dir. That lets us remove the last element from $dir with each loop
-    # and still scan the root directory when we run out of other parents.
-    while [[ -n "$dir" ]]; do
-        dir=${dir%/*}
-
-        bpm::includeAttempt "$cachedVarName" "$dir/bpm-modules/.include/$1" && return 0
-    done
-
-    # Check in a user's module folder.
-    bpm::includeAttempt "$cachedVarName" ~/.bpm/.include/"$1" && return 0
-
-    # Check for a library on the system.
-    # Could use ${BASH_SOURCE[0]} for the location of bpm if we want to use
-    # a relative path.
-    bpm::includeAttempt "$cachedVarName" "$BPM_GLOBAL_PATH/.include/$1" && return 0
-
-    # Check where `bpm install --global` puts libraries.
-    bpm::includeAttempt "$cachedVarName" "${BPM_GLOBAL_INSTALL_PATH:-/usr/lib/bpm}/.include/$1" && return 0
-
-    echo "BPM include not found: $1" >&2
-
-    return 1
-}
-
-
-# Tries to include a library at a given path. Used strictly by bpm::include
-# to attempt to load a module.
-#
-# $1 - Variable to assign if the library is loaded.
-# $2 - Full path of library to load.
-#
-# Returns true (0) if the library loaded successfully. Returns 1 if the
-# library does not exist. Returns 2 if there was an error during the load
-# of a library.
-bpm::includeAttempt() {
-    [[ -f "$2" ]] || return 1
-
-    # The file to load is only known at run time.
-    # shellcheck disable=SC1090
-    . "$2" || return 2
-
-    printf -v "$1" '%s' "$2"
-}
-
-
-# Determine if the script is being sourced.
-#
-# Examples
-#
-#   mycommand() {
-#       # This function can be sourced or executed as a command.
-#   }
-#
-#   if bpm::isSourced; then
-#       mycommand "$@"
-#   fi
-#
-# Returns true (0) when sourced, false otherwise.
-bpm::isSourced() {
-    [[ "${FUNCNAME[1]-}" == "source" ]]
-}
-
-
 # Sets the PATH environment variable to add the following values, in this
 # order:
 #
@@ -5379,7 +5869,6 @@ bpm::bundle() {
     fi
 
     bpm::bundleResolve bundlePkgs "$bundleIni" "$bundleModules" || return 1
-    bpm::bundleCheckIncludes "$bundleModules" "$bundleEntry" ${bundlePkgs[@]+"${bundlePkgs[@]}"}
 
     # Write to a temporary file. With -o it is next to the output, so it can
     # be renamed into place and a failure never leaves half a file.
@@ -5447,51 +5936,6 @@ bpm::bundle() {
 
         return 1
     fi
-}
-
-
-# Warns about `bpm::include NAME` lines in the script or in the bundled
-# libraries when NAME is not bundled. In a bundle those calls fail at run
-# time, so it is better to know now. Only lines that start with
-# `bpm::include` and a literal name are checked.
-#
-# $1 - Modules folder.
-# $2 - Script file, or `-` when it is read from stdin (not checked).
-# $@ - Package names that are bundled.
-#
-# Returns nothing.
-bpm::bundleCheckIncludes() {
-    local checkFile checkFiles checkInclude checkModules checkName checkRe
-
-    checkModules=$1
-    checkFiles=()
-
-    if [[ "$2" != "-" ]]; then
-        checkFiles[0]=$2
-    fi
-
-    shift 2
-
-    for checkName in "$@"; do
-        bpm::bundleIniValue checkInclude "$checkModules/$checkName" package include
-
-        # Only read files that bpm::bundleGenerate will accept.
-        if [[ -n "$checkInclude" ]] && bpm::isInsidePackage "$checkModules/$checkName" "$checkInclude"; then
-            checkFiles[${#checkFiles[@]}]="$checkModules/$checkName/$checkInclude"
-        fi
-    done
-
-    checkRe='^[[:space:]]*bpm::include[[:space:]]+[a-zA-Z0-9_-]+'
-
-    for checkFile in ${checkFiles[@]+"${checkFiles[@]}"}; do
-        while read -r _ checkName _; do
-            checkName=${checkName%%[!a-zA-Z0-9_-]*}
-
-            if ! array::contains "$checkName" "$@"; then
-                log::warn "${checkFile##*/} includes $checkName, which is not a dependency in bpm.ini. It will fail when the bundle runs."
-            fi
-        done < <(grep -E -- "$checkRe" "$checkFile" || :)
-    done
 }
 
 
@@ -5598,61 +6042,84 @@ bpm::bundleDirname() {
 # 2. A comment listing each bundled package with its version, where it was
 #    installed from and the checksum of what was downloaded, as recorded in
 #    the package's `.bpm-source` file (see `bpm::writeSourceRecord`).
-# 3. The rest of the script. Its first `. bpm` (or `source bpm`) line is
-#    replaced by the loader from `bpm::bundleLoader`, then each package's
-#    include file with its `. bpm` lines removed. When the script has no
-#    `. bpm` line, these go right after the comment.
+# 3. The libraries, each after the libraries it needs, written by
+#    `bpm::bundleLibrary`.
+# 4. The rest of the script.
+#
+# A line of the script that is only `bpm::include NAME` is replaced by NAME
+# and the libraries it needs that are not in the bundle yet, so the script
+# can choose where they go. Only the libraries that no such line needs go
+# before the script. Lines that are only `. bpm` or `source bpm` are
+# removed.
 #
 # Nothing in the output depends on the time or on where the files are, so
 # bundling the same files again gives the same bytes.
 #
-# Returns true (0) on success. Returns 1 when an include file can not be
-# read or a package can not be bundled.
+# Returns true (0) on success. Returns 1 when the script includes a library
+# that is not bundled or a library can not be bundled.
 bpm::bundleGenerate() {
-    local genInclude genLine genMarker genModules genPending genPkg genPkgs genRe genScript
+    local genAsked genCounts genIndex genLine genModules genName genNext genPending genPkgs genRe genScript genTop genUsed resolveMissingOk resolveOrder resolveStack
 
     genModules=$1
     genScript=$2
     shift 2
     genPkgs=("$@")
-    genRe='^[[:space:]]*(\.|source)[[:space:]]+bpm[[:space:]]*(#.*)?$'
+    genRe='^[[:space:]]*((\.|source)[[:space:]]+bpm|bpm::include[[:space:]]+([a-zA-Z0-9_-]+))[[:space:]]*(#.*)?$'
 
-    # Check everything first so nothing is written when it would fail.
-    for genPkg in ${genPkgs[@]+"${genPkgs[@]}"}; do
-        if [[ "$genPkg" == *[!a-zA-Z0-9_-]* ]]; then
-            log::error "Can not bundle $genPkg: bpm::include only loads names with letters, numbers, '_' and '-'."
+    for genName in ${genPkgs[@]+"${genPkgs[@]}"}; do
+        if [[ "$genName" == *[!a-zA-Z0-9_-]* ]]; then
+            log::error "Can not bundle $genName: bpm::include only loads names with letters, numbers, '_' and '-'."
 
             return 1
         fi
+    done
 
-        bpm::bundleIniValue genInclude "$genModules/$genPkg" package include
+    # The libraries that the script's bpm::include lines ask for.
+    genUsed=()
 
-        if [[ -n "$genInclude" ]]; then
-            if ! bpm::isRelativePath "$genInclude"; then
-                log::error "Library $genPkg wants to include $genInclude but it is outside of the package."
+    while IFS= read -r genLine || [[ -n "$genLine" ]]; do
+        if [[ "$genLine" =~ $genRe && -n "${BASH_REMATCH[3]}" ]]; then
+            genName=${BASH_REMATCH[3]}
 
-                return 1
-            fi
-
-            if [[ ! -f "$genModules/$genPkg/$genInclude" ]]; then
-                log::error "Library $genPkg wants to include $genInclude but file does not exist."
-
-                return 1
-            fi
-
-            if ! bpm::isInsidePackage "$genModules/$genPkg" "$genInclude"; then
-                log::error "Library $genPkg wants to include $genInclude but it is a symbolic link or leads outside of the package."
+            if ! array::contains "$genName" ${genPkgs[@]+"${genPkgs[@]}"}; then
+                log::error "The script includes $genName, which is not bundled. Add it to [dependencies] in bpm.ini."
 
                 return 1
             fi
+
+            genUsed[${#genUsed[@]}]=$genName
+        fi
+    done < "$genScript"
+
+    # Plan the load order with bpm::bundleVisit, which adds to resolveOrder.
+    # First everything those lines need, to know what not to put first.
+    # shellcheck disable=SC2034
+    resolveMissingOk=""
+    resolveOrder=()
+    # shellcheck disable=SC2034
+    resolveStack=()
+
+    for genName in ${genUsed[@]+"${genUsed[@]}"}; do
+        bpm::bundleVisit "$genModules" "$genName" script || return 1
+    done
+
+    genAsked=(${resolveOrder[@]+"${resolveOrder[@]}"})
+    resolveOrder=()
+
+    for genName in ${genPkgs[@]+"${genPkgs[@]}"}; do
+        if ! array::contains "$genName" ${genAsked[@]+"${genAsked[@]}"}; then
+            bpm::bundleVisit "$genModules" "$genName" script || return 1
         fi
     done
 
-    genMarker=false
+    genTop=${#resolveOrder[@]}
+    genCounts=()
 
-    if grep -Eq -- "$genRe" "$genScript"; then
-        genMarker=true
-    fi
+    for genName in ${genUsed[@]+"${genUsed[@]}"}; do
+        genIndex=${#resolveOrder[@]}
+        bpm::bundleVisit "$genModules" "$genName" script || return 1
+        genCounts[${#genCounts[@]}]=$((${#resolveOrder[@]} - genIndex))
+    done
 
     {
         genPending=false
@@ -5666,27 +6133,42 @@ bpm::bundleGenerate() {
             fi
         fi
 
-        bpm::bundleHeader "$genModules" ${genPkgs[@]+"${genPkgs[@]}"}
+        bpm::bundleHeader "$genModules" ${resolveOrder[@]+"${resolveOrder[@]}"}
+        genIndex=0
+        genNext=$genTop
 
-        if ! $genMarker; then
-            bpm::bundlePrelude "$genModules" ${genPkgs[@]+"${genPkgs[@]}"} || return 1
-        fi
+        while true; do
+            if [[ "$genIndex" -lt "$genNext" ]]; then
+                while [[ "$genIndex" -lt "$genNext" ]]; do
+                    bpm::bundleLibrary "$genModules" "${resolveOrder[genIndex]}" "${resolveOrder[@]}" || return 1
+                    genIndex=$((genIndex + 1))
+                done
 
-        while $genPending || IFS= read -r genLine || [[ -n "$genLine" ]]; do
-            genPending=false
-
-            if [[ "$genLine" =~ $genRe ]]; then
-                # Only the first one is replaced. Later ones would load
-                # another bpm, so they are removed.
-                if $genMarker; then
-                    genMarker=false
-                    bpm::bundlePrelude "$genModules" ${genPkgs[@]+"${genPkgs[@]}"} || return 1
-                fi
-            else
-                printf '%s\n' "$genLine"
+                echo ""
+                echo "# --- bpm bundle: end of bundled libraries ---"
             fi
 
-            genLine=""
+            # Copy the script up to the next bpm::include line.
+            genNext=""
+
+            while $genPending || IFS= read -r genLine || [[ -n "$genLine" ]]; do
+                genPending=false
+
+                if [[ "$genLine" =~ $genRe ]]; then
+                    if [[ -n "${BASH_REMATCH[3]}" ]]; then
+                        genNext=$((genIndex + genCounts[0]))
+                        genCounts=("${genCounts[@]:1}")
+                        genLine=""
+                        break
+                    fi
+                else
+                    printf '%s\n' "$genLine"
+                fi
+
+                genLine=""
+            done
+
+            [[ -n "$genNext" ]] || break
         done
     } < "$genScript"
 }
@@ -5778,90 +6260,210 @@ bpm::bundleIniValue() {
 }
 
 
-# Writes the code that `bpm bundle` puts in place of `. bpm`. It defines a
-# `bpm::include` that only knows about the bundled libraries and a
-# `bpm::isSourced` like the one in `bpm`.
-#
-# Returns nothing.
-bpm::bundleLoader() {
-    cat <<'LOADER'
-# bpm::include for this bundle. The libraries are already loaded, so it
-# only checks that the library was bundled. It never looks for other files
-# and never loads another bpm.
-bpm::include() {
-    local bpmBundleVar
-
-    if [[ -z "${1-}" ]]; then
-        echo "No module name specified." >&2
-
-        return 2
-    fi
-
-    if [[ "$1" != *[!a-zA-Z0-9_-]* ]]; then
-        bpmBundleVar="bpm_include_$1"
-        bpmBundleVar=${bpmBundleVar//-/_}
-
-        if [[ -n "${!bpmBundleVar-}" ]]; then
-            return 0
-        fi
-    fi
-
-    echo "BPM include not bundled: $1 (add it to [dependencies] in bpm.ini and run 'bpm bundle' again)" >&2
-
-    return 1
-}
-
-# Returns true (0) when the calling file is being sourced.
-bpm::isSourced() {
-    [[ "${FUNCNAME[1]-}" == "source" ]]
-}
-LOADER
-}
-
-
-# Writes what `bpm bundle` puts in place of the script's `. bpm` line: the
-# loader from `bpm::bundleLoader`, then each package's include file. Before
-# each library its `bpm_include_NAME` variable is set, the same one that
-# `bpm::include` sets, so including it again does nothing. The library's own
-# `. bpm` lines are removed so no other bpm is loaded.
+# Writes one library for a bundle: its include file, checked, without the
+# lines that load bpm.
 #
 # $1 - Modules folder.
-# $@ - Package names in load order.
+# $2 - Package name.
+# $@ - Names of all of the bundled packages.
 #
-# Returns true (0) on success, 1 when an include file can not be read.
-bpm::bundlePrelude() {
-    local preInclude preModules prePkg preStatus preVersion
+# A library may only define things. At the top level of the file, outside
+# of functions, these are allowed:
+#
+# * Blank lines and comments.
+# * Function definitions. What is inside a function is not checked.
+# * Variable assignments (`NAME=value`, `NAME+=value`, `NAME=(...)`,
+#   `NAME[i]=value`), also several on a line.
+# * `export` and `shopt` (for example `shopt -s extglob`, which functions
+#   that use extended patterns need before they are defined).
+# * `if`/`elif`/`else`/`fi` and `case`/`esac` blocks whose bodies follow
+#   these rules. Their conditions are not checked.
+#
+# Anything else is refused with the file name and line number. That
+# includes `declare`, `typeset`, `local` and `readonly` (`bpm::include`
+# sources the library inside a function, which makes these variables local
+# to it, and `readonly` fails when the library is loaded again), `set`,
+# `trap`, `source`, loops and other commands. The check is best effort. It
+# expects the `}` that ends a function to have the same indentation as the
+# line where the function starts.
+#
+# Libraries for bpm 1.x have lines that load bpm and their dependencies. A
+# line that is only `. bpm`, `source bpm` or `bpm::include NAME`, with
+# optional spaces and comment, is removed with a warning. NAME must be
+# bundled.
+#
+# Returns true (0) on success, 1 when the library is refused or its include
+# file is not usable.
+bpm::bundleLibrary() {
+    local libCase libPatternRe libEnd libFile libHeredoc libInclude libIndent libLegacy libLine libModules libNum libPending libPkg libStatus libStmt libStmtNum libTrim libUses libVersion
 
-    preModules=$1
-    shift
-    echo "# --- bpm bundle: loader ---"
-    bpm::bundleLoader
-
-    for prePkg in "$@"; do
-        bpm::bundleIniValue preInclude "$preModules/$prePkg" package include
-        echo ""
-
-        if [[ -z "$preInclude" ]]; then
-            echo "# --- bpm bundle: $prePkg has no include file ---"
-            continue
-        fi
-
-        bpm::bundleIniValue preVersion "$preModules/$prePkg" package version
-        echo "# --- bpm bundle: $prePkg ${preVersion:-(no version)}, $preInclude ---"
-        echo "bpm_include_${prePkg//-/_}=bundled"
-        preStatus=0
-        grep -Ev -- '^[[:space:]]*(\.|source)[[:space:]]+bpm[[:space:]]*(#.*)?$' "$preModules/$prePkg/$preInclude" || preStatus=$?
-
-        # 1 means every line was removed.
-        if [[ "$preStatus" -gt 1 ]]; then
-            log::error "Unable to read $preModules/$prePkg/$preInclude"
-
-            return 1
-        fi
-    done
-
+    libModules=$1
+    libPkg=$2
+    shift 2
+    bpm::bundleIniValue libInclude "$libModules/$libPkg" package include
     echo ""
-    echo "# --- bpm bundle: end of bundled libraries ---"
+
+    if [[ -z "$libInclude" ]]; then
+        echo "# --- bpm bundle: $libPkg has no include file ---"
+
+        return 0
+    fi
+
+    libFile="$libModules/$libPkg/$libInclude"
+
+    if ! bpm::isRelativePath "$libInclude"; then
+        log::error "Library $libPkg wants to include $libInclude but it is outside of the package."
+
+        return 1
+    fi
+
+    if [[ ! -f "$libFile" ]]; then
+        log::error "Library $libPkg wants to include $libInclude but file does not exist."
+
+        return 1
+    fi
+
+    if ! bpm::isInsidePackage "$libModules/$libPkg" "$libInclude"; then
+        log::error "Library $libPkg wants to include $libInclude but it is a symbolic link or leads outside of the package."
+
+        return 1
+    fi
+
+    bpm::bundleIniValue libVersion "$libModules/$libPkg" package version
+    echo "# --- bpm bundle: $libPkg ${libVersion:-(no version)}, $libInclude ---"
+    libCase=0
+    libPatternRe='^[(]?[^()]*[)][[:space:]]*(#.*)?$'
+    libEnd=""
+    libHeredoc=""
+    libLegacy=""
+    libNum=0
+    libPending=""
+    libStmt=""
+    libStmtNum=0
+    libUses=""
+
+    while IFS= read -r libLine || [[ -n "$libLine" ]]; do
+        libNum=$((libNum + 1))
+        libTrim=${libLine#"${libLine%%[![:space:]]*}"}
+        libIndent=${libLine%"$libTrim"}
+
+        if [[ -n "$libHeredoc" ]]; then
+            # A "<<-" here-document may indent its end with tabs.
+            if [[ "$libLine" == "${libHeredoc#-}" || ( "$libHeredoc" == -* && "${libLine#"${libLine%%[!$'\t']*}"}" == "${libHeredoc#-}" ) ]]; then
+                libHeredoc=""
+            fi
+        elif [[ -n "$libEnd" ]]; then
+            # In a function.
+            if [[ "$libLine" == "$libEnd"* ]]; then
+                libEnd=""
+            elif [[ "$libLine" =~ (^|[^\<])\<\<(-?)[[:space:]]*[\\\'\"]?([a-zA-Z_][a-zA-Z0-9_]*) ]]; then
+                libHeredoc=${BASH_REMATCH[2]}${BASH_REMATCH[3]}
+            fi
+        elif [[ -n "$libStmt" ]]; then
+            libStmt+=$'\n'$libLine
+        elif [[ "$libLine" =~ ^[[:space:]]*((\.|source)[[:space:]]+bpm|bpm::include[[:space:]]+([a-zA-Z0-9_-]+))[[:space:]]*(#.*)?$ ]]; then
+            if [[ -n "${BASH_REMATCH[3]}" ]] && ! array::contains "${BASH_REMATCH[3]}" "$@"; then
+                log::error "$libFile:$libNum: $libPkg includes ${BASH_REMATCH[3]}, which is not bundled. Add it to [dependencies] in bpm.ini."
+
+                return 1
+            fi
+
+            libLegacy="$libLegacy, $libNum"
+            continue
+        elif [[ -z "$libTrim" || "$libTrim" == "#"* ]]; then
+            :
+        elif [[ -n "$libPending" && "$libTrim" == [\{\(]* ]]; then
+            # The body of a function whose name was on the line before.
+            libPending=""
+
+            if [[ "$libTrim" == "{"* ]]; then
+                libEnd="$libIndent}"
+            else
+                libEnd="$libIndent)"
+            fi
+        elif [[ "$libTrim" =~ ^(function[[:space:]]+[^[:space:]\(\)]+|[^[:space:]=\(\);\&\|\<\>\$\`\'\"]+[[:space:]]*\(\))[[:space:]]*(\(\))?[[:space:]]*(.*)$ ]]; then
+            # A function definition. Find the end of its body, unless it is
+            # all on one line.
+            libTrim=${BASH_REMATCH[3]%"${BASH_REMATCH[3]##*[![:space:]]}"}
+
+            case "$libTrim" in
+                "")
+                    libPending=true
+                    ;;
+
+                \{?*\} | \(?*\)) ;;
+
+                \{*)
+                    libEnd="$libIndent}"
+                    ;;
+
+                \(*)
+                    libEnd="$libIndent)"
+                    ;;
+
+                *)
+                    log::error "$libFile:$libNum: $libPkg: bpm bundle does not understand this function definition: $libTrim"
+
+                    return 1
+                    ;;
+            esac
+        elif [[ "$libTrim" =~ ^(if|then|elif|else|fi|case|esac|\;\;)([[:space:]\;]|$) ]]; then
+            case "${BASH_REMATCH[1]}" in
+                "case")
+                    libCase=$((libCase + 1))
+                    ;;
+
+                "esac")
+                    libCase=$((libCase - 1))
+                    ;;
+            esac
+        elif [[ "$libCase" -gt 0 && "$libTrim" =~ $libPatternRe ]]; then
+            # A pattern in a case block.
+            :
+        else
+            libStmt=$libLine
+            libStmtNum=$libNum
+        fi
+
+        if [[ -n "$libStmt" ]]; then
+            libStatus=0
+            bpm::bundleStatement "$libStmt" "$libFile:$libStmtNum: $libPkg" || libStatus=$?
+
+            case "$libStatus" in
+                0)
+                    libStmt=""
+                    ;;
+
+                3)
+                    # Continues on the next line.
+                    ;;
+
+                *)
+                    return 1
+                    ;;
+            esac
+        fi
+
+        if [[ -z "$libUses" && "$libTrim" != "#"* && "$libLine" =~ bpm::(include|isSourced)([^a-zA-Z]|$) ]]; then
+            libUses="$libFile:$libNum"
+        fi
+
+        printf '%s\n' "$libLine"
+    done < "$libFile"
+
+    if [[ -n "$libEnd" || -n "$libStmt" || -n "$libPending" ]]; then
+        log::error "$libFile: $libPkg: the end of a function or a statement was not found. bpm bundle expects a function's closing \"${libEnd:-\}}\" at the same indentation as its first line."
+
+        return 1
+    fi
+
+    if [[ -n "$libLegacy" ]]; then
+        log::warn "$libPkg: removed the lines that load bpm from $libInclude (line ${libLegacy#, }). Update $libPkg for bpm 2: list its dependencies in bpm.ini instead."
+    fi
+
+    if [[ -n "$libUses" ]]; then
+        log::warn "$libUses: $libPkg uses bpm::include or bpm::isSourced, which are not in a bundle."
+    fi
 }
 
 
@@ -5899,6 +6501,109 @@ bpm::bundleResolve() {
     done
 
     local "$1" && assign::array "$1" ${resolveOrder[@]+"${resolveOrder[@]}"}
+}
+
+
+# Checks one top-level statement of a library for `bpm::bundleLibrary`. It
+# must be variable assignments, `export` or `shopt`. Quotes, `$(...)`,
+# `(...)` and a `\` at the end of a line make a statement continue on the
+# next line.
+#
+# $1 - The statement, which may be several lines.
+# $2 - Where it is, for the error message: "file:line: package".
+#
+# Returns true (0) when it is allowed. Returns 3 when it is not complete
+# yet: call again with the next line added. Returns 1 with an error message
+# when it is not allowed.
+bpm::bundleStatement() {
+    local stmtBad stmtChar stmtDepth stmtIndex stmtQuote stmtWord stmtWords
+
+    stmtBad=false
+    stmtDepth=0
+    stmtIndex=0
+    stmtQuote=""
+    stmtWord=""
+    stmtWords=()
+
+    # Split into words, like Bash does, as far as needed here.
+    while [[ "$stmtIndex" -lt "${#1}" ]]; do
+        stmtChar=${1:stmtIndex:1}
+        stmtIndex=$((stmtIndex + 1))
+
+        if [[ "$stmtQuote" == "'" ]]; then
+            [[ "$stmtChar" == "'" ]] && stmtQuote=""
+        elif [[ "$stmtChar" == "\\" ]]; then
+            stmtChar+=${1:stmtIndex:1}
+            stmtIndex=$((stmtIndex + 1))
+        elif [[ -n "$stmtQuote" ]]; then
+            [[ "$stmtChar" == '"' ]] && stmtQuote=""
+        else
+            case "$stmtChar" in
+                \' | \")
+                    stmtQuote=$stmtChar
+                    ;;
+
+                \()
+                    stmtDepth=$((stmtDepth + 1))
+                    ;;
+
+                \))
+                    stmtDepth=$((stmtDepth - 1))
+                    ;;
+
+                \#)
+                    if [[ -z "$stmtWord" ]]; then
+                        # A comment, up to the end of the line.
+                        stmtChar=${1:stmtIndex}
+                        stmtChar=${stmtChar%%$'\n'*}
+                        stmtIndex=$((stmtIndex + ${#stmtChar}))
+                        continue
+                    fi
+                    ;;
+
+                [\&\|\<\>])
+                    [[ "$stmtDepth" -gt 0 ]] || stmtBad=true
+                    ;;
+
+                [[:space:]\;])
+                    if [[ "$stmtDepth" -le 0 ]]; then
+                        [[ -z "$stmtWord" ]] || stmtWords[${#stmtWords[@]}]=$stmtWord
+                        stmtWord=""
+                        continue
+                    fi
+                    ;;
+            esac
+        fi
+
+        stmtWord+=$stmtChar
+    done
+
+    if [[ -n "$stmtQuote" || "$stmtDepth" -gt 0 || "$stmtWord" == *\\ ]]; then
+        return 3
+    fi
+
+    [[ -z "$stmtWord" ]] || stmtWords[${#stmtWords[@]}]=$stmtWord
+
+    case "${stmtWords[0]-}" in
+        export | shopt)
+            $stmtBad || return 0
+            ;;
+
+        declare | typeset | local | readonly)
+            log::error "$2: '${stmtWords[0]}' is not allowed at the top of a library. Use a plain assignment (NAME=value): bpm::include loads libraries inside a function, where '${stmtWords[0]}' makes a local variable, and 'readonly' fails when the library is loaded again."
+
+            return 1
+            ;;
+    esac
+
+    for stmtWord in ${stmtWords[@]+"${stmtWords[@]}"}; do
+        if $stmtBad || [[ ! "$stmtWord" =~ ^[a-zA-Z_][a-zA-Z0-9_]*(\[[^]]*\])?\+?= ]]; then
+            log::error "$2: only definitions are allowed at the top of a library (functions, variable assignments, export, shopt, and if/case blocks of those): ${1%%$'\n'*}"
+            log::error "Move this into a function, or into the program that uses the library."
+
+            return 1
+        fi
+    done
 }
 
 
@@ -6033,13 +6738,40 @@ bpm::bundleVisit() {
 }
 
 
+# Checks that this bpm is in the range of bpm versions that a package works
+# with, the `bpm` key in the `[package]` section of its `bpm.ini`.
+#
+# $1 - INI prefix of the parsed `bpm.ini`.
+# $2 - Package name, for the error message.
+#
+# Examples
+#
+#   [package]
+#   bpm=>=2.0.0 <3.0.0
+#
+# Returns true (0) when there is no range or this bpm is in it. Returns 1
+# with an error message otherwise.
+bpm::checkBpmVersion() {
+    local range
+
+    ini::get range "$1" package bpm
+
+    if [[ -n "$range" ]] && ! semver::satisfies "${BPM_VERSION-}" "$range" 2> /dev/null; then
+        log::error "$2 needs bpm $range, but this is bpm ${BPM_VERSION-(unknown)}. Install a bpm in that range or a version of $2 that works with this bpm."
+
+        return 1
+    fi
+}
+
+
 
 # Use the version specifier and download or copy the files into the modules
 # folder.
 #
 # $1 - Library directory for installation.
 # $2 - Package name.
-# $3 - Package version specifier.
+# $3 - Package version specifier: a version range for the registry (see
+#      `bpm::isVersionRange`), a folder, an archive file or a URL.
 #
 # Returns true (0) on success. Returns 1 if there was any problem that's
 # a file system level (can't make a directory, can't copy a file). Returns
@@ -6047,8 +6779,8 @@ bpm::bundleVisit() {
 # unable to be determined. Returns 3 if the archive could not be expanded or
 # if there is invalid library information encountered.
 bpm::downloadPackage() {
-    if [[ "$3" == "*" ]]; then
-        bpm::downloadPackageFromRegistry "$1" "$2" "$3"
+    if bpm::isVersionRange "$3"; then
+        bpm::downloadPackageFromRegistry "$1" "$2" "${3:-*}"
     elif [[ -d "$3" ]]; then
         bpm::downloadPackageFromDirectory "$1" "$2" "$3"
     elif [[ -f "$3" ]]; then
@@ -6145,20 +6877,30 @@ bpm::downloadPackageFromHttp() {
 #
 # $1 - Library directory for installation.
 # $2 - Package name.
-# $3 - Package version specifier.
+# $3 - Version range, such as `*` or `^2.0.0`.
 #
-# Records where the package came from with bpm::writeSourceRecord.
+# The registry is `$BPM_REGISTRY_URL`, by default
+# `https://raw.githubusercontent.com/bpm-rocks/registry/master`. It can be a
+# `file://` URL, for testing. The package's information is in
+# `packages/NAME.ini`. When it has a `[versions]` section, with lines
+# `VERSION=ARCHIVE_URL`, the highest version in the range is installed.
+# Without one, the `downloadUrl` in the `[NAME]` section is installed for
+# any range, with a warning when the range is not `*`.
+#
+# Records where the package came from, and the version that was picked,
+# with bpm::writeSourceRecord.
 #
 # Returns true (0) on success. Returns 1 if there is a strange filesystem
 # error (can't copy, can't make directory). Returns 2 when the files can't be
 # downloaded. Returns 3 if there is no download URL in the package's
-# descriptor or if the archive can not be expanded.
+# descriptor, if no version is in the range or if the archive can not be
+# expanded.
 bpm::downloadPackageFromRegistry() {
-    local checksum definitionPrefix dest iniData url
+    local best checksum compared definitionPrefix dest iniData url version versions
 
     # Download INI from website
     log::debug "Loading package information from registry: $2"
-    iniData=$(bpm::getUrl "https://raw.githubusercontent.com/bpm-rocks/registry/master/packages/$2.ini" || :)
+    iniData=$(bpm::getUrl "${BPM_REGISTRY_URL:-https://raw.githubusercontent.com/bpm-rocks/registry/master}/packages/$2.ini" || :)
 
     if [[ -z "$iniData" ]]; then
         log::error "Unable to download package information from registry. Package not found."
@@ -6169,10 +6911,38 @@ bpm::downloadPackageFromRegistry() {
     # Parse INI, get download URL to .tar.gz
     ini::prefix definitionPrefix
     ini::parse "$definitionPrefix" "$iniData"
-    ini::get url "$definitionPrefix" "$2" downloadUrl
+    ini::get versions "$definitionPrefix" versions
+    best=""
+
+    if [[ "${#versions[@]}" -gt 0 ]]; then
+        for version in "${versions[@]}"; do
+            if semver::satisfies "$version" "$3" 2> /dev/null; then
+                semver::compare compared "$version" "${best:-0.0.0-0}"
+
+                if [[ "$compared" == 1 ]]; then
+                    best=$version
+                fi
+            fi
+        done
+
+        if [[ -z "$best" ]]; then
+            log::error "No version of $2 in the registry matches $3. Versions: ${versions[*]}"
+
+            return 3
+        fi
+
+        log::debug "Version $best matches $3"
+        ini::get url "$definitionPrefix" versions "$best"
+    else
+        ini::get url "$definitionPrefix" "$2" downloadUrl
+
+        if [[ "$3" != "*" ]]; then
+            log::warn "The registry lists no versions of $2, so $3 can not be checked. Installing its downloadUrl."
+        fi
+    fi
 
     if [[ -z "$url" ]]; then
-        log::error "No 'downloadUrl' property in package's information."
+        log::error "No download URL in the package's information."
 
         return 3
     fi
@@ -6185,7 +6955,7 @@ bpm::downloadPackageFromRegistry() {
     bpm::expandArchive "$dest" ".bpm-archive" || return 3
     rm "$dest/.bpm-archive" || return 1
     bpm::fixPackageNesting "$dest" || return 1
-    bpm::writeSourceRecord "$dest" "$3" "$url" "$checksum"
+    bpm::writeSourceRecord "$dest" "$3" "$url" "$checksum" "$best"
 }
 
 
@@ -6310,13 +7080,16 @@ bpm::fixPackageNesting() {
 }
 
 
-# Downloads a file from the internet, pipes to stdout.
+# Downloads a file from the internet, pipes to stdout. `file://` URLs are
+# read directly, so a registry or archive can be a local file.
 #
 # $1 - URL.
 #
 # Returns an error if no usable tool was found.
 bpm::getUrl() {
-    if hash curl &> /dev/null; then
+    if [[ "$1" == file://* ]]; then
+        cat "${1#file://}"
+    elif hash curl &> /dev/null; then
         curl --fail --silent --location "$1"
     elif hash wget &> /dev/null; then
         wget -O - "$1" 2> /dev/null
@@ -6365,7 +7138,9 @@ Commands:
     install [OPTIONS] [PACKAGE [VERSION]]
                 When used without PACKAGE and OPTIONS, this installs the
                 dependencies listed in bpm.ini. Otherwise, installs the
-                specified package. Use the option -g or --global to install
+                specified package. VERSION is a version range for the
+                registry (default *, or ^2.0.0 and the like), a folder, an
+                archive or a URL. Use the option -g or --global to install
                 the packages globally.
     run <SCRIPT> [ARGUMENT [...]]
                 Runs a specified script. When arguments are included, they
@@ -6384,8 +7159,7 @@ bpm::help::bundle() {
 bpm bundle [--update] [--check] [-o FILE] SCRIPT
 
 Writes SCRIPT with all of the libraries it uses built in. The result runs
-without bpm, and never loads another bpm that may be in PATH. This is like
-running a C preprocessor on the bpm::include lines.
+without bpm, and never loads another bpm that may be in PATH.
 
 The project is the folder with bpm.ini in SCRIPT's folder or a parent. The
 packages in its [dependencies] section, and their dependencies, must be
@@ -6395,11 +7169,16 @@ the search for bpm.ini then starts in the current folder.
 
 The bundle starts with SCRIPT's #! line and a comment listing each bundled
 package with its version, where it was installed from and the SHA-256 of
-the downloaded archive. SCRIPT's first ". bpm" line is replaced by a small
-bpm::include and then each library, ordered so every library comes after
-the libraries it needs. bpm::include in the bundle succeeds for bundled
-libraries and fails with an error for any other. The output does not
+the downloaded archive. Then come the libraries, each after the libraries
+it needs, and then SCRIPT. A line in SCRIPT that is only "bpm::include
+NAME" is replaced by NAME and the libraries it needs that are not in the
+bundle yet; lines that only load bpm are removed. The output does not
 contain dates or paths, so bundling the same files gives the same bytes.
+
+A library may only define functions and variables. Commands at its top
+level, outside functions, are refused with the file and line. Lines that
+load bpm or include a library, from libraries made for bpm 1.x, are removed
+with a warning.
 
 Options:
 
@@ -6446,11 +7225,12 @@ EOF_HELP
 # See `bpm::installPackage()` for more details.
 #
 # This returns true (0) on success. Returns 1 when there is nothing to install,
-# when an option is not known, when the versions in `bpm.ini` conflict, or
+# when an option is not known, when `bpm.ini` needs a different version of
+# bpm (`[package] bpm=RANGE`), when the versions in `bpm.ini` conflict, or
 # when the last package fails to install. The other packages are still
 # installed when one fails.
 bpm::install() {
-    local binDir iniFile libDir package result versionVar
+    local binDir iniFile iniPrefix libDir package result versionVar
 
     BPM_INSTALL_LIST=()
 
@@ -6462,6 +7242,9 @@ bpm::install() {
         fi
 
         log::debug "Install is using INI: $iniFile"
+        ini::prefix iniPrefix
+        ini::parse "$iniPrefix" "$(cat "$iniFile")"
+        bpm::checkBpmVersion "$iniPrefix" "$iniFile" || return 1
         bpm::packagesFromIni "$iniFile" dependencies || return 1
         bpm::packagesFromIni "$iniFile" devDependencies || return 1
         libDir="${iniFile%/*}/bpm-modules"
@@ -6555,11 +7338,20 @@ bpm::install() {
 #   executable wrapper scripts. The wrappers will be created as
 #   `$BIN_DIR/$COMMAND_NAME`.
 #
+# * When the `[package]` section has `bpm=RANGE` and this bpm's version is
+#   not in that range, the package is removed again and this fails.
+# * A package without `bpm.ini` is installed with a warning: it has no
+#   include file, so `bpm::include` can not load it.
+#
+# When the package is already installed it is not changed. If the version
+# specifier is a range that the installed version is not in, this warns.
+#
 # This returns true (0) on success. Returns 1 if the package name is invalid,
-# if there is any issue downloading the package, if its include file or
-# programs can not be set up, or if a dependency fails to install.
+# if there is any issue downloading the package, if it needs a different
+# version of bpm, if its include file or programs can not be set up, or if a
+# dependency fails to install.
 bpm::installPackage() {
-    local dependency dependencies package packagePrefix result version
+    local dependency dependencies installed package packagePrefix result version
 
     # All packages are in lowercase. INI reading might return them in any
     # capitalization.
@@ -6577,6 +7369,11 @@ bpm::installPackage() {
     # See if it is already installed.
     if [[ -d "$1/$package" ]]; then
         log::debug "Package already installed: $package"
+        bpm::bundleIniValue installed "$1/$package" package version
+
+        if [[ -n "$installed" ]] && bpm::isVersionRange "$4" && ! semver::satisfies "$installed" "${4:-*}" 2> /dev/null; then
+            log::warn "$package $installed is already installed and is not in the range $4. Remove $1/$package and install again to change it."
+        fi
 
         return 0
     fi
@@ -6600,7 +7397,13 @@ bpm::installPackage() {
         log::debug "Loading package INI."
         ini::parse "$packagePrefix" "$(cat "$1/$package/bpm.ini")"
     else
-        log::debug "No package INI file. Faking an empty config."
+        log::warn "$package has no bpm.ini, so 'bpm::include $package' will not find it. Its files are in $1/$package. Ask its author to add a bpm.ini with [package] include=FILE (see the bpm README), or source the file from there."
+    fi
+
+    if ! bpm::checkBpmVersion "$packagePrefix" "$package"; then
+        rm -rf "${1:?}/${package:?}"
+
+        return 1
     fi
 
     # Install
@@ -6698,6 +7501,25 @@ bpm::isRelativePath() {
 }
 
 
+# Determines if a version specifier from `bpm.ini` or the command line is a
+# version range, which is looked up in the registry, instead of a folder, an
+# archive or a URL.
+#
+# A specifier is a range when it is empty or `*`, or when it does not
+# contain `/`, does not start with `.` and is a valid semver range
+# (`^2.0.0`, `>=1.2 <2`, `1.x || 2.x`). Anything else is a folder, an archive
+# or a URL. Write local paths with a `/` (`./1.0`) to be sure.
+#
+# $1 - Version specifier.
+#
+# Returns true (0) for a range, 1 otherwise.
+bpm::isVersionRange() {
+    [[ "${1-}" != */* && "${1-}" != .* ]] || return 1
+    semver::satisfies 0.0.0 "${1-}" 2> /dev/null
+    [[ "$?" -lt 2 ]]
+}
+
+
 # Creates a loader wrapper in order to load a package.
 #
 # $1 - Library folder.
@@ -6762,17 +7584,19 @@ EOF
 # $3 - Package name.
 # $4 - INI prefix.
 #
-# Each wrapper is named after the file it runs. An existing file in the bin
-# folder is only replaced when it is a wrapper that bpm generated, so a
-# package can not replace other programs, such as ones in `/usr/bin` during
-# a global install.
+# Each wrapper is named after the file it runs. When the wrapper is sourced
+# it sources the file, otherwise it runs it. It decides with
+# `sourced::isSourced`, which is copied into it from this bpm, so the wrapper
+# needs nothing else. An existing file in the bin folder is only replaced
+# when it is a wrapper that bpm generated, so a package can not replace
+# other programs, such as ones in `/usr/bin` during a global install.
 #
 # Returns true (0) on success or when there are no programs. Returns 1 when
 # a program is outside the package (also through a symbolic link), does
 # not exist, would replace a file that bpm did not generate, or the wrapper
 # can not be written.
 bpm::linkPrograms() {
-    local dest libFolderResolved oldPwd programs quoted src
+    local dest isSourced libFolderResolved oldPwd programs quoted src
 
     ini::get programs "$4" install
 
@@ -6781,6 +7605,8 @@ bpm::linkPrograms() {
 
         return 0
     fi
+
+    isSourced=$(declare -f sourced::isSourced) || return 1
 
     # This is necessary to support for globally installed packages.
     oldPwd=$PWD
@@ -6838,11 +7664,9 @@ bpm::linkPrograms() {
         cat > "$2/$src" <<EOF || return 1
 #!/usr/bin/env bash
 # Generated command file for bpm
-bpm::isSourced() {
-    [[ "\${FUNCNAME[1]-}" == "source" ]]
-}
+$isSourced
 
-if bpm::isSourced; then
+if sourced::isSourced; then
     . $quoted \${@+"\$@"}
 else
     $quoted \${@+"\$@"}
@@ -6947,7 +7771,7 @@ bpm::publicUrl() {
 #
 # $1 - Target variable name.
 # $2 - Package folder.
-# $3 - Key (`spec`, `url` or `sha256`).
+# $3 - Key (`spec`, `version`, `url` or `sha256`).
 #
 # Sets the target to an empty string when the file or the key is missing,
 # or when the file is a symbolic link.
@@ -7120,11 +7944,14 @@ bpm::version() {
 # `.bpm-source` in the package's folder. `bpm bundle` copies it into the
 # header of a bundle. It has one `key=value` per line:
 #
-#     spec=*
+#     spec=^1.0.0
+#     version=1.1.0
 #     url=https://github.com/bpm-rocks/is/archive/master.tar.gz
 #     sha256=0123...
 #
 # * `spec` - The version specifier the package was installed with.
+# * `version` - The version picked from the registry's `[versions]` for a
+#   version range.
 # * `url` - The URL that was downloaded, when it was downloaded.
 # * `sha256` - Checksum of the downloaded or copied archive, when there was
 #   an archive and a checksum tool was available.
@@ -7140,6 +7967,7 @@ bpm::version() {
 # $2 - Version specifier.
 # $3 - URL, may be empty.
 # $4 - SHA-256 checksum, may be empty.
+# $5 - Version picked from the registry, may be empty or not given.
 #
 # Returns true (0) on success, 1 if the file can not be written.
 bpm::writeSourceRecord() {
@@ -7150,9 +7978,10 @@ bpm::writeSourceRecord() {
     {
         echo "# Written by bpm install. Records where this package came from."
 
-        for key in spec url sha256; do
+        for key in spec version url sha256; do
             case "$key" in
                 spec) value=$2 ;;
+                version) value=${5-} ;;
                 url) value=$3 ;;
                 sha256) value=$4 ;;
             esac

@@ -11,9 +11,10 @@ Here's a short example that shows several features. Each INI file section is exp
     include=libsample
     description=A sample package to show how packages work.
     license=MIT
+    bpm=>=2.0.0 <3.0.0
 
     [dependencies]
-    assign=*
+    assign=^2.0.0
 
     [devDependencies]
     unittest=*
@@ -32,13 +33,21 @@ Section names and keys are not case sensitive, thus `[devDependencies]` is the s
 
 Information about the package. `include` is the file, relative to the package, that `bpm::include` loads. It must stay inside the package: absolute paths and `..` are refused.
 
+`bpm` is optional: the range of bpm versions the package works with, such as `>=2.0.0 <3.0.0` or `^2.0.0`. `bpm install` and `bpm::include` refuse the package when the running bpm is not in the range. In a project's own `bpm.ini`, `bpm install` checks it too.
+
 
 `[dependencies]`
 ----------------
 
-Packages this one needs. They are installed along with this package. The key is the package name: letters, numbers, `_`, `.` and `-`, not starting with `.`. The value says where to get it: `*` for the [registry](https://github.com/bpm-rocks/registry), a local folder, a local archive or the URL of an archive.
+Packages this one needs. They are installed along with this package. The key is the package name: letters, numbers, `_`, `.` and `-`, not starting with `.`. The value says where to get it:
 
-`bpm bundle` builds these packages, and their own `[dependencies]`, into a bundled script. `[devDependencies]` are never bundled.
+* A version range for the [registry](https://github.com/bpm-rocks/registry): `*` (any), `^2.0.0`, `~1.2.3`, `2.x`, `>=1.2 <2`, `1.2.3 - 2.3.4`, `^1.0.0 || ^2.0.0`. The highest version in the registry's `[versions]` section that is in the range is installed; without `[versions]`, the package's `downloadUrl` is installed for any range, with a warning unless the range is `*`.
+* A local folder or archive (`.tar`, `.tar.gz`, `.tar.bz2`, `.zip`).
+* The URL of an archive.
+
+A value is a range when it has no `/`, does not start with `.` and is a valid range; anything else is a folder, archive or URL. Write local paths with a `/` (`./1.0`) when they could look like a range.
+
+`bpm::include NAME` loads NAME's dependencies first, in the order they are listed, depth first and once each. `bpm bundle` builds these packages, and their own `[dependencies]`, into a bundled script. `[devDependencies]` are never bundled.
 
 
 `[devDependencies]`
@@ -56,5 +65,5 @@ Commands that `bpm run NAME` runs from the folder with the `bpm.ini` file. Extra
 `[install]`
 -----------
 
-Programs to install. The value is the file, relative to the package, and a wrapper with the same file name is written to the program folder (`bpm-modules/.bin/`, `~/.bpm/.bin/` or `/usr/bin/`). The file must stay inside the package, and an existing file that `bpm` did not create is not replaced.
+Programs to install, as `NAME=FILE`. FILE is relative to the package, and a wrapper with the same file name as FILE is written to the program folder (`bpm-modules/.bin/`, `~/.bpm/.bin/` or `/usr/bin/`). Running the wrapper runs FILE; sourcing the wrapper sources FILE. The file must stay inside the package, and an existing file that `bpm` did not create is not replaced. This works the same as in bpm 1.x; the wrappers now use a copy of `sourced::isSourced` instead of `bpm::isSourced`.
 

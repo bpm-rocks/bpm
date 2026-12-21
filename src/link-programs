@@ -6,17 +6,19 @@
 # $3 - Package name.
 # $4 - INI prefix.
 #
-# Each wrapper is named after the file it runs. An existing file in the bin
-# folder is only replaced when it is a wrapper that bpm generated, so a
-# package can not replace other programs, such as ones in `/usr/bin` during
-# a global install.
+# Each wrapper is named after the file it runs. When the wrapper is sourced
+# it sources the file, otherwise it runs it. It decides with
+# `sourced::isSourced`, which is copied into it from this bpm, so the wrapper
+# needs nothing else. An existing file in the bin folder is only replaced
+# when it is a wrapper that bpm generated, so a package can not replace
+# other programs, such as ones in `/usr/bin` during a global install.
 #
 # Returns true (0) on success or when there are no programs. Returns 1 when
 # a program is outside the package (also through a symbolic link), does
 # not exist, would replace a file that bpm did not generate, or the wrapper
 # can not be written.
 bpm::linkPrograms() {
-    local dest libFolderResolved oldPwd programs quoted src
+    local dest isSourced libFolderResolved oldPwd programs quoted src
 
     ini::get programs "$4" install
 
@@ -25,6 +27,8 @@ bpm::linkPrograms() {
 
         return 0
     fi
+
+    isSourced=$(declare -f sourced::isSourced) || return 1
 
     # This is necessary to support for globally installed packages.
     oldPwd=$PWD
@@ -82,11 +86,9 @@ bpm::linkPrograms() {
         cat > "$2/$src" <<EOF || return 1
 #!/usr/bin/env bash
 # Generated command file for bpm
-bpm::isSourced() {
-    [[ "\${FUNCNAME[1]-}" == "source" ]]
-}
+$isSourced
 
-if bpm::isSourced; then
+if sourced::isSourced; then
     . $quoted \${@+"\$@"}
 else
     $quoted \${@+"\$@"}

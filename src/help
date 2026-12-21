@@ -35,7 +35,9 @@ Commands:
     install [OPTIONS] [PACKAGE [VERSION]]
                 When used without PACKAGE and OPTIONS, this installs the
                 dependencies listed in bpm.ini. Otherwise, installs the
-                specified package. Use the option -g or --global to install
+                specified package. VERSION is a version range for the
+                registry (default *, or ^2.0.0 and the like), a folder, an
+                archive or a URL. Use the option -g or --global to install
                 the packages globally.
     run <SCRIPT> [ARGUMENT [...]]
                 Runs a specified script. When arguments are included, they
