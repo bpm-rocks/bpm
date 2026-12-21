@@ -6,13 +6,13 @@ addFile() {
     echo ""
 }
 
-cd "${0%/*}/.."
+cd "${0%/*}/.." || exit 1
 
 cat <<EOF
 #!/usr/bin/env bash
 # Bash Package Manager (BPM)
 BPM_VERSION="$(grep ^version= bpm.ini | cut -d= -f2)"
-BPM_BUILD_DATE="$(date -u -Iseconds)"
+BPM_BUILD_DATE="$(date -u +%Y-%m-%dT%H:%M:%S+00:00)"
 BPM_GLOBAL_PATH=/usr/lib/bpm-modules
 
 EOF
@@ -46,9 +46,13 @@ EOF
 # | path    | Yes     | assign, log               |
 # | ini     | Yes     | array, assign, is, string |
 
+# Each library starts with ". bpm" to load bpm::include. That line is removed
+# because bpm::include is already defined above. Keeping it would source
+# whatever bpm is first in PATH, which may be a different version, and print
+# an error when there is none.
 for lib in is assign string strict array log path ini; do
     echo "bpm_include_$lib=\$0"
-    cat bpm-modules/$lib/lib$lib
+    grep -v '^\. bpm$' "bpm-modules/$lib/lib$lib"
 done
 
 for F in src/*; do

@@ -1,0 +1,60 @@
+#!/usr/bin/env bash
+# bpm, the set up and the fixtures are found at run time. unittest calls the
+# test cases, and the tests replace functions with stubs.
+# shellcheck disable=SC1091,SC2329
+# Tests for the built `bpm` program in the root of the project. Rebuild it
+# with `bpm run build` after changing anything in `lib/` or `src/`.
+. bpm
+bpm::include unittest
+unittest::run
+
+unittest::setup() {
+    BUILT_BPM="$PWD/../../bpm"
+    TEST_TMP=$(mktemp -d "${TMPDIR:-/tmp}/bpm-test.XXXXXX")
+}
+
+unittest::teardown() {
+    rm -rf "${TEST_TMP:?}"
+}
+
+# Runs the built bpm from an empty folder with no other bpm in PATH.
+runBuiltBpm() {
+    (
+        cd "$TEST_TMP" || exit 1
+        env -i HOME="$TEST_TMP" PATH=/usr/bin:/bin "$BASH" "$BUILT_BPM" "$@"
+    )
+}
+
+unittest::case::does-not-source-another-bpm() {
+    # The bundled libraries start with ". bpm". The build must remove it,
+    # otherwise the bpm found in PATH is loaded on top of this one.
+    ! grep -q '^\. bpm$' "$BUILT_BPM"
+}
+
+unittest::case::version-matches-ini() {
+    local output version
+
+    version=$(grep '^version=' ../../bpm.ini)
+    version=${version#version=}
+    output=$(runBuiltBpm version 2>&1) || return 1
+    [[ "$output" == *"BPM_VERSION=$version"* ]] || return 1
+
+    # Nothing was printed to stderr, such as "bpm: No such file".
+    [[ "$output" != *"No such file"* ]]
+}
+
+unittest::case::help() {
+    local output
+
+    output=$(runBuiltBpm help 2>&1) || return 1
+    [[ "$output" == "BPM - Bash Package Manager"* ]]
+}
+
+unittest::case::sourcing-defines-only-the-loader() {
+    local output
+
+    # shellcheck disable=SC2016
+    output=$(env -i PATH=/usr/bin:/bin "$BASH" -c '. "$1"; declare -F' _ "$BUILT_BPM") || return 1
+    [[ "$output" == *"bpm::include"* ]] || return 1
+    [[ "$output" != *"bpm::install"* ]]
+}
