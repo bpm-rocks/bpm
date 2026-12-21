@@ -12,6 +12,7 @@ bpm::downloadPackageFromDirectory() {
 
     dest="$1/$2"
     log::debug "Copying folder: $3"
-    cp -r "$3" "$dest" || return 1
+    mkdir -p "$1" || return 1
+    cp -R "$3" "$dest" || return 1
     bpm::fixPackageNesting "$dest"
 }

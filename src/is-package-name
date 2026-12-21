@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# Determines if a string is a safe package name. Package names come from
+# the command line and from the `bpm.ini` files of downloaded packages. They
+# are used as a directory name inside the library folder and as part of the
+# registry URL, so they must not contain slashes, must not start with a
+# period, and must not be empty.
+#
+# $1 - Name to check.
+#
+# Examples
+#
+#   bpm::isPackageName "embed-docs"  # true
+#   bpm::isPackageName "../etc"      # false
+#
+# Returns true (0) if the name is safe to use, 1 otherwise.
+bpm::isPackageName() {
+    [[ "${1-}" == [a-zA-Z0-9_]* && "${1-}" != *[!a-zA-Z0-9_.-]* ]]
+}

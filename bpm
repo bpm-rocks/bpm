@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Bash Package Manager (BPM)
-BPM_VERSION="1.1.8"
-BPM_BUILD_DATE="2018-08-27T17:50:04+00:00"
+BPM_VERSION="1.1.9"
+BPM_BUILD_DATE="2026-12-21T01:17:29+00:00"
 BPM_GLOBAL_PATH=/usr/lib/bpm-modules
 
 # Includes a library that was installed via `bpm install`.
@@ -11,10 +11,13 @@ BPM_GLOBAL_PATH=/usr/lib/bpm-modules
 # Starting at the current script's folder, this scans all parent folders
 # for a `bpm` directory that contains the include file for the
 # library. If that fails to find a hit, then the user's installed libraries
-# and system installed libraries are checked.
+# and system installed libraries are checked. System libraries are looked up
+# in `$BPM_GLOBAL_PATH` and then in `/usr/lib/bpm`, which is where
+# `bpm install --global` puts them.
 #
 # Returns true (0) if the library loaded successfully. Returns 1 when unable
-# to locate the library or when the library doesn't `source` without errors.
+# to locate the library, when the library doesn't `source` without errors, or
+# when the name has characters other than letters, numbers, `_` and `-`.
 # Returns 2 if no module name is specified.
 bpm::include() {
     local cachedVarName dir oldPwd
@@ -23,6 +26,13 @@ bpm::include() {
         echo "No module name specified." >&2
 
         return 2
+    fi
+
+    # The name becomes part of a variable name and of file paths.
+    if [[ "$1" == *[!a-zA-Z0-9_-]* ]]; then
+        echo "Invalid module name: $1" >&2
+
+        return 1
     fi
 
     cachedVarName="bpm_include_$1"
@@ -51,9 +61,9 @@ bpm::include() {
     # the alternative: `dir="$(cd "$dir"; pwd)"`
     # Please pay special attention to the extra slash at the end of $dir.
     oldPwd=$PWD
-    cd "$dir"
+    cd "$dir" || return 1
     dir="$PWD/"
-    cd "$oldPwd"
+    cd "$oldPwd" || return 1
 
     # Scan every folder and their parents until we're at the root.
     # This loop is a bit weird because we started with an extra slash added
@@ -73,6 +83,9 @@ bpm::include() {
     # a relative path.
     bpm::includeAttempt "$cachedVarName" "$BPM_GLOBAL_PATH/.include/$1" && return 0
 
+    # Check where `bpm install --global` puts libraries.
+    bpm::includeAttempt "$cachedVarName" "${BPM_GLOBAL_INSTALL_PATH:-/usr/lib/bpm}/.include/$1" && return 0
+
     echo "BPM include not found: $1" >&2
 
     return 1
@@ -90,10 +103,12 @@ bpm::include() {
 # of a library.
 bpm::includeAttempt() {
     [[ -f "$2" ]] || return 1
+
+    # The file to load is only known at run time.
+    # shellcheck disable=SC1090
     . "$2" || return 2
 
-    # shellcheck disable=SC2059
-    printf -v "$1" "$2"
+    printf -v "$1" '%s' "$2"
 }
 
 
@@ -122,6 +137,7 @@ bpm_include_is=$0
 #!/usr/bin/env bash
 
 # Determine if a given environment variable exists and if it is an array.
+# This is true for normal arrays and for associative arrays.
 #
 # $1 - Name of environment variable.
 #
@@ -132,6 +148,13 @@ bpm_include_is=$0
 #   if is::array var; then
 #       echo "This is an array"
 #       echo "Be careful to use the variable's name in the function call."
+#   fi
+#
+#   declare -A associativeArray
+#   associativeArray[test]=value
+#
+#   if is::array associativeArray; then
+#       echo "This is also an array"
 #   fi
 #
 #   right=wrong
@@ -145,7 +168,34 @@ bpm_include_is=$0
 # Returns true (0) if the named variable exists and if it is an array.
 # Returns false (1) otherwise.
 is::array() {
-    [[ "$(declare -p "$1" 2> /dev/null)" == "declare -"[aA]* ]]
+    [[ "$(declare -p -- "${1-}" 2> /dev/null)" == "declare -"[aA]* ]]
+}
+
+
+# Determine if a given environment variable exists and if it is an associative
+# array.
+#
+# $1 - Name of environment variable.
+#
+# Examples
+#
+#   declare -A associativeArray
+#   associativeArray[test]=value
+#
+#   if is::associativeArray associativeArray; then
+#       echo "This is also an array"
+#   fi
+#
+#   var=(abc)
+#
+#   if is::associativeArray var; then
+#       echo "This is false - $var is not an associative array"
+#   fi
+#
+# Returns true (0) if the named variable exists and if it is an associative
+# array. Returns false (1) otherwise.
+is::associativeArray() {
+    [[ "$(declare -p -- "${1-}" 2> /dev/null)" == "declare -A"* ]]
 }
 
 
@@ -165,7 +215,7 @@ is::array() {
 #
 # Returns true (0) if the name is a function, false (1) otherwise.
 is::function() {
-    if [[ "$(type -t "$1" || :)" == "function" ]]; then
+    if declare -Ff -- "${1-}" > /dev/null; then
         return 0
     fi
 
@@ -175,7 +225,11 @@ is::function() {
 
 # Determine if a variable is assigned, even if it is assigned an empty value.
 #
-# $1 - Variable name to check.
+# $1 - Variable name to check. May include an array subscript, such as
+#      "arr[1]", to check a single element. Names that are not valid
+#      variable names return false. Do not pass untrusted input: like any
+#      Bash indirect expansion, an array subscript is evaluated, so it can
+#      run commands.
 #
 # Examples
 #
@@ -193,6 +247,16 @@ is::function() {
 #
 # Returns true (0) if the variable is set, false (1) if the variable is unset.
 is::set() {
+    # Indirect expansion of an invalid name is a fatal error in a script, so
+    # only expand NAME or NAME[SUBSCRIPT].
+    if [[ "${1-}" != [a-zA-Z_]* || "${1%%\[*}" == *[!a-zA-Z0-9_]* ]]; then
+        return 1
+    fi
+
+    if [[ "$1" != "${1%%\[*}" && "$1" != "${1%%\[*}"\[?*\] ]]; then
+        return 1
+    fi
+
     [[ "${!1-a}" == "${!1-b}" ]]
 }
 bpm_include_assign=$0
@@ -206,7 +270,8 @@ bpm_include_assign=$0
 # bash 3.  This is detailed further at
 # https://github.com/fidian/gg-core/pull/7
 
-. bpm
+# bpm is found on PATH at runtime, so ShellCheck can not follow it.
+# shellcheck disable=SC1091
 bpm::include is
 
 # Send an array as a variable up to caller of a function. It is best used
@@ -224,9 +289,15 @@ bpm::include is
 #   callFunc dest
 #   echo "${dest[@]}" # writes "one two three"
 #
-# Returns nothing.
+# Returns nothing. Returns false (1) without assigning anything when the
+# variable name is not a plain variable name.
 assign::array() {
     local IFS
+
+    # The name is used in eval, so only allow plain variable names.
+    if [[ "${1-}" != [a-zA-Z_]* || "${1-}" == *[!a-zA-Z0-9_]* ]]; then
+        return 1
+    fi
 
     # Must set IFS - see the "Array Splitting" discussion.
     IFS=
@@ -265,11 +336,35 @@ assign::array() {
 #   set | grep ^unsetValue
 #   # Neither shows up.
 #
-# Returns nothing.
+# The source may also be an array element, such as "theArray[1]". Arrays are
+# copied as a list of values, so indexes of sparse arrays and keys of
+# associative arrays are not kept.
+#
+# Returns nothing. Returns false (1) without changing the destination when the
+# source is not a variable name or array element. Returns false (1) when the
+# source is an array and the destination is not a plain variable name.
 assign::byRef() {
+    # Only allow "name" or "name[...]" as the source. Anything else either
+    # stops the shell with "invalid variable name" or reads a special
+    # parameter. No local variables are used because they would hide the
+    # caller's variables.
+    if [[ "${2-}" != [a-zA-Z_]* || "${2%%[[]*}" == *[!a-zA-Z0-9_]* ]]; then
+        return 1
+    fi
+
+    if [[ "$2" == *[[]* && "$2" != *[]] ]]; then
+        return 1
+    fi
+
     unset -v "$1"
 
     if is::array "$2"; then
+        # The destination is used in eval, so only allow plain variable
+        # names.
+        if [[ "${1-}" != [a-zA-Z_]* || "${1-}" == *[!a-zA-Z0-9_]* ]]; then
+            return 1
+        fi
+
         # This looks awful. It generates a string like this
         # [[ ${#SRC[@]} -gt 0 ]] && DST=("${SRC[@]}") || DST=()
         eval "$(printf "[[ \${#%s[@]} -gt 0 ]] && %s=(\"\${%s[@]}\") || %s=()" "$2" "$1" "$2" "$1")"
@@ -302,6 +397,8 @@ assign::byRef() {
 #   This is my help message.
 #   It can have "quotes", 'apostrophes' and `backticks`.
 #   EOF
+#
+# Returns nothing. Returns false (1) when the variable name is not valid.
 assign::pipe() {
     assign::value "$1" "$(
         cat
@@ -309,7 +406,7 @@ assign::pipe() {
         # Tricky thing part 1: append a period to the end so the subshell
         # preserves any newlines at the end that cat found.
         echo -n "."
-    )"
+    )" || return 1
 
     # Tricky thing part 2: remove that newline. This is all done without
     # using a temporary variable so we don't need to worry about conflicting
@@ -343,7 +440,8 @@ assign::value() {
 bpm_include_string=$0
 #!/usr/bin/env bash
 
-. bpm
+# bpm is found on PATH at runtime, so ShellCheck can not follow it.
+# shellcheck disable=SC1091
 bpm::include assign
 
 
@@ -374,22 +472,23 @@ string::escape() {
 }
 
 
-# Hex decodes a string and writes it to stdout. Any non-hex characters are
-# ignored. Only decodes when there are two hex characters together, thus a
+# Hex decodes a string and stores the result in a variable. Any non-hex
+# characters are ignored. Only decodes when there are two hex characters together, thus a
 # hex string of "308" is decoded as simply "0" (hex 0x30) and the last "8"
 # character is ignored.
 #
-# $1 - Target variable name for the hex encoded string.
-# $2 - The string to encode.
+# Does not handle NULL characters; decoding stops at the first "00".
+#
+# $1 - Target variable name for the decoded string.
+# $2 - The hex encoded string to decode.
 #
 # Returns nothing.
 string::fromHex() {
     local hex maxPos pos result
 
-    hex=$(
-        shopt -s extglob
-        echo "${2//[^a-fA-F0-9]}"
-    )
+    # List the characters instead of using ranges, which can match other
+    # characters in some locales.
+    hex=${2//[^0123456789abcdefABCDEF]/}
     maxPos=$((${#hex} / 2))
     result=""
     pos=0
@@ -399,6 +498,8 @@ string::fromHex() {
         pos=$((pos + 1))
     done
 
+    # The format only contains \xHH escapes built from hex digits above.
+    # shellcheck disable=SC2059
     printf -v result "$result"
 
     local "${1-}" && assign::value "$1" "$result"
@@ -415,7 +516,8 @@ string::fromHex() {
 string::indexOf() {
     local pos string
 
-    string=${3%%$2*}
+    # Quote the needle so glob characters in it are matched literally.
+    string=${3%%"$2"*}
     [[ "$string" == "$3" ]] && pos=-1 || pos=${#string}
 
     local "${1-}" && assign::value "$1" "$pos"
@@ -445,7 +547,8 @@ string::prefixLines() {
     output=${3//$'\r\n'/$'\n'}
     output=${output//$'\r'/$'\n'}
     output="$2$output"
-    output=${output//$'\n'/$'\n'$2}
+    # Quote the prefix; Bash 5.2+ replaces an unquoted "&" with the match.
+    output=${output//$'\n'/$'\n'"$2"}
 
     local "${1-}" && assign::value "$1" "$output"
 }
@@ -455,7 +558,7 @@ string::prefixLines() {
 #
 # $1 - Destination variable name.
 # $2 - The string to split.
-# $3 - Optional, the delimeter, defaults to a space.
+# $3 - Optional, the delimiter, defaults to a space.
 #
 # Examples
 #
@@ -476,9 +579,10 @@ string::split() {
     delim=${3:- }
     result=()
 
-    while [[ "$str" != "${str#*$delim}" ]]; do
-        result[${#result[@]}]=${str%%${delim}*}
-        str=${str#*$delim}
+    # Quote the delimiter so glob characters in it are matched literally.
+    while [[ "$str" != "${str#*"$delim"}" ]]; do
+        result[${#result[@]}]=${str%%"$delim"*}
+        str=${str#*"$delim"}
     done
 
     result[${#result[@]}]=$str
@@ -488,7 +592,7 @@ string::split() {
 }
 
 
-# Hex encodes a string and writes it to stdout.
+# Hex encodes a string and stores the result in a variable.
 #
 # Does not handle NULL characters. Hexadecimal is in capital letters.
 #
@@ -497,7 +601,7 @@ string::split() {
 #
 # Returns nothing.
 string::toHex() {
-    local cmd hex IFS LC_CTYPE pattern
+    local fixed hex IFS LC_CTYPE pattern probe
 
     IFS=$' \n' # Work around crazy array slicing bug before bash 4.0-rc1.
     LC_CTYPE=C
@@ -514,14 +618,39 @@ string::toHex() {
 
         # Now convert to hex. Do not add quotes to $hex.
         eval "printf -v hex '${2//?/%02X}' $hex"
+
+        # Bytes 0x80-0xFF should become two hex digits, but Bash 3.2
+        # sign-extends them to 16 digits (FFFFFFFFFFFFFFC3) and Bash 5 with
+        # musl libc (Alpine) maps them to 0xDF80-0xDFFF (DFC3). Find out how
+        # long a high byte is here and keep only its last two digits. Bytes
+        # below 0x80 are always two digits starting with 0-7.
+        printf -v probe %02X "'"$'\xff'
+
+        if [[ "$probe" != FF ]]; then
+            fixed=
+
+            while [[ -n "$hex" ]]; do
+                if [[ "$hex" == [01234567]* ]]; then
+                    fixed=$fixed${hex:0:2}
+                    hex=${hex:2}
+                else
+                    fixed=$fixed${hex:${#probe}-2:2}
+                    hex=${hex:${#probe}}
+                fi
+            done
+
+            hex=$fixed
+        fi
     fi
 
-    local "$1" && assign::value "$1" "$hex"
+    local "${1-}" && assign::value "$1" "$hex"
 }
 
 
 if [[ "${BASH_VERSINFO[0]}" -gt 4 ]] || [[ "${BASH_VERSINFO[0]}" -eq 4 && "${BASH_VERSINFO[1]}" -ge 2 ]]; then
-    # Converts a string to lowercase.
+    # Converts a string to lowercase. Uses Bash's built-in conversion, which
+    # depends on the current locale (LC_CTYPE); use string::toLowerFallback for
+    # Unicode conversion that does not depend on the locale.
     #
     # $1 - Destination variable name.
     # $2 - String to convert.
@@ -1882,7 +2011,7 @@ string::toLowerFallback() {
 }
 
 if [[ "${BASH_VERSINFO[0]}" -lt 4 ]] || [[ "${BASH_VERSINFO[0]}" -eq 4 && "${BASH_VERSINFO[1]}" -lt 2 ]]; then
-    #: Use the fallback because the faster method is not available.
+    # Bash before 4.2 has no built-in case conversion; use the fallback.
     string::toLower() {
         string::toLowerFallback "$1" "$2"
     }
@@ -1890,7 +2019,9 @@ fi
 
 
 if [[ "${BASH_VERSINFO[0]}" -gt 4 ]] || [[ "${BASH_VERSINFO[0]}" -eq 4 && "${BASH_VERSINFO[1]}" -ge 2 ]]; then
-    # Converts a string to uppercase. Not locale-aware.
+    # Converts a string to uppercase. Uses Bash's built-in conversion, which
+    # depends on the current locale (LC_CTYPE); use string::toUpperFallback for
+    # Unicode conversion that does not depend on the locale.
     #
     # $1 - Destination variable name.
     # $2 - String to convert.
@@ -3268,7 +3399,7 @@ string::toUpperFallback() {
 }
 
 if [[ "${BASH_VERSINFO[0]}" -lt 4 ]] || [[ "${BASH_VERSINFO[0]}" -eq 4 && "${BASH_VERSINFO[1]}" -lt 2 ]]; then
-    #: Use the fallback because the faster method is not available.
+    # Bash before 4.2 has no built-in case conversion; use the fallback.
     string::toUpper() {
         string::toUpperFallback "$1" "$2"
     }
@@ -3312,9 +3443,16 @@ string::trimStrings() {
     while [[ "$current" != "$last" ]]; do
         last=$current
 
+        # Compare the flags instead of running them as commands, and quote
+        # what to remove so glob characters are matched literally.
         for remove in "$@"; do
-            $front && current="${current/#$remove}"
-            $back && current="${current/%$remove}"
+            if [[ "$front" == true ]]; then
+                current=${current/#"$remove"}
+            fi
+
+            if [[ "$back" == true ]]; then
+                current=${current/%"$remove"}
+            fi
         done
     done
 
@@ -3325,7 +3463,8 @@ string::trimStrings() {
 bpm_include_strict=$0
 #!/usr/bin/env bash
 
-. bpm
+# bpm is found on PATH at runtime, so ShellCheck can not follow it.
+# shellcheck disable=SC1091
 bpm::include assign
 
 # Check if errors are ignored. Be careful, calling this function inside of
@@ -3340,12 +3479,16 @@ bpm::include assign
 # * `false` - Errors are not honored.
 #
 # By "honored", it means that the program should terminate when `set -eE` is
-# enabled.
+# enabled. Bash 3.2 always reports `true`.
 #
 # Examples
 #
+#   strict::checkErrorsHonored honored
+#   echo "$honored"  # true, unless this code is inside a conditional
+#
 #   # Using ||, &&, or any other conditional changes the context.
-#   strict::checkErrors || echo "Errors in conditionals are not honored."
+#   strict::checkErrorsHonored honored || :
+#   echo "$honored"  # false
 #
 # Returns nothing.
 strict::checkErrorsHonored() {
@@ -3366,6 +3509,8 @@ strict::checkErrorsHonored() {
 
         checkIfIgnored
 
+        # Calling checkIfIgnored in a conditional would change the answer.
+        # shellcheck disable=SC2181
         if [[ $? -eq 0 ]]; then
             echo false
         else
@@ -3413,54 +3558,62 @@ strict::disable() {
 #   # This calls the ERR trap, passing 2 as the status code.
 #
 # Returns nothing.
-strict::failure() (
-    set +x
-    local argsList argsLeft i nextArg
+strict::failure() {
+    # These must be read by the first command. Every later command changes
+    # them, and Bash 5.1 and newer also change BASH_COMMAND when entering a
+    # subshell.
+    local failedCommand=$BASH_COMMAND pipeStatus=("${PIPESTATUS[@]}")
 
-    echo "Error detected - status code $1" >&2
-    echo "Command:  $BASH_COMMAND" >&2
-    echo "Location:  ${BASH_SOURCE[1]:-unknown}, line ${BASH_LINENO[0]:-unknown}" >&2
+    # The subshell keeps "set +x" and the variables from leaking.
+    (
+        set +x
+        local argsList argsLeft i nextArg
 
-    if [[ ${#PIPESTATUS[@]} -gt 1 ]]; then
-        echo "Pipe status: " "${PIPESTATUS[@]}" >&2
-    fi
+        echo "Error detected - status code $1" >&2
+        echo "Command:  $failedCommand" >&2
+        echo "Location:  ${BASH_SOURCE[1]:-unknown}, line ${BASH_LINENO[0]:-unknown}" >&2
 
-    i=$#
-    nextArg=$#
+        if [[ ${#pipeStatus[@]} -gt 1 ]]; then
+            echo "Pipe status: " "${pipeStatus[@]}" >&2
+        fi
 
-    if [[ $i -lt ${#BASH_LINENO[@]} ]]; then
-        echo "Stack Trace:" >&2
-    else
-        echo "Stack trace is unavailable" >&2
-    fi
+        i=$#
+        nextArg=$#
 
-    while [[ $i -lt ${#BASH_LINENO[@]} ]]; do
-        argsList=()
+        if [[ $i -lt ${#BASH_LINENO[@]} ]]; then
+            echo "Stack Trace:" >&2
+        else
+            echo "Stack trace is unavailable" >&2
+        fi
 
-        if [[ ${#BASH_ARGC[@]} -gt $i && ${#BASH_ARGV[@]} -ge $(( nextArg + BASH_ARGC[i] )) ]]; then
-            for (( argsLeft = BASH_ARGC[i]; argsLeft; --argsLeft )); do
-                # Note: this reverses the order on purpose
-                argsList[$argsLeft]=${BASH_ARGV[nextArg]}
-                (( nextArg ++ ))
-            done
+        while [[ $i -lt ${#BASH_LINENO[@]} ]]; do
+            argsList=()
 
-            if [[ ${#argsList[@]} -gt 0 ]]; then
-                printf -v argsList " %q" "${argsList[@]}"
+            if [[ ${#BASH_ARGC[@]} -gt $i && ${#BASH_ARGV[@]} -ge $(( nextArg + BASH_ARGC[i] )) ]]; then
+                for (( argsLeft = BASH_ARGC[i]; argsLeft; --argsLeft )); do
+                    # Note: this reverses the order on purpose
+                    argsList[argsLeft]=${BASH_ARGV[nextArg]}
+                    (( nextArg ++ ))
+                done
+
+                if [[ ${#argsList[@]} -gt 0 ]]; then
+                    printf -v argsList " %q" "${argsList[@]}"
+                else
+                    argsList=""
+                fi
+
+                if [[ ${#argsList} -gt 255 ]]; then
+                    argsList=${argsList:0:250}...
+                fi
             else
                 argsList=""
             fi
 
-            if [[ ${#argsList} -gt 255 ]]; then
-                argsList=${argsList:0:250}...
-            fi
-        else
-            argsList=""
-        fi
-
-        echo "    [$i] ${FUNCNAME[i]:+${FUNCNAME[i]}(): }${BASH_SOURCE[i]}, line ${BASH_LINENO[i - 1]} -> ${FUNCNAME[i]:-${BASH_SOURCE[i]##*/}}$argsList" >&2
-        (( i ++ ))
-    done
-)
+            echo "    [$i] ${FUNCNAME[i]:+${FUNCNAME[i]}(): }${BASH_SOURCE[i]}, line ${BASH_LINENO[i - 1]} -> ${FUNCNAME[i]:-${BASH_SOURCE[i]##*/}}$argsList" >&2
+            (( i ++ ))
+        done
+    )
+}
 
 
 # Enables "strict mode" for Bash, based off [unofficial bash strict mode].
@@ -3508,7 +3661,11 @@ strict::mode() {
 #
 # Execution of a command happens in a subshell.  If you are running a function
 # with `strict::run`, please keep in mind that it can not export values
-# to the parent context for use by the caller.
+# to the parent context for use by the caller. The command runs as a
+# background job, so in scripts its standard input is `/dev/null`.
+#
+# When the caller is already in a context where Bash ignores errors (see
+# `strict::checkErrorsHonored`), errors are also ignored inside the command.
 #
 # Example:
 #
@@ -3533,8 +3690,22 @@ strict::run() {
     shift
 
     #: Gathering current settings and traps for ERR
-    #: so we can restore them later.
-    restoreErrors="set \"-$-\";$(trap -p ERR)"
+    #: so we can restore them later. Only -e and -E are changed. $- can
+    #: also hold flags that "set" refuses, such as "c" from "bash -c",
+    #: "s" and "i", so it can not be passed to "set" as-is.
+    restoreErrors=$(trap -p ERR)
+
+    case "$-" in
+        *E*)
+            restoreErrors="set -E;$restoreErrors"
+            ;;
+    esac
+
+    case "$-" in
+        *e*)
+            restoreErrors="set -e;$restoreErrors"
+            ;;
+    esac
 
     # Disabling errors only for the area around this subshell.  For once,
     # we don't want it to exit if the subshell fails and we don't
@@ -3558,7 +3729,8 @@ strict::run() {
 bpm_include_array=$0
 #!/usr/bin/env bash
 
-. bpm
+# bpm is found on PATH at runtime, so ShellCheck can not follow it.
+# shellcheck disable=SC1091
 bpm::include assign
 bpm::include strict
 
@@ -3630,7 +3802,8 @@ array::contains() {
 #   # empty array in strict mode.
 #   echo "${filtered[@]-}"
 #
-# Returns nothing.
+# Returns nothing. Returns false (1) without assigning anything when the
+# variable name is not a plain variable name.
 array::filter() {
     local filter result returnCode target
 
@@ -3639,6 +3812,12 @@ array::filter() {
     filter=$1
     shift
     result=()
+
+    # Only allow plain variable names. assign::array refuses others too, but
+    # checking first avoids running the filter for nothing.
+    if [[ "$target" != [a-zA-Z_]* || "$target" == *[!a-zA-Z0-9_]* ]]; then
+        return 1
+    fi
 
     while [[ $# -gt 0 ]]; do
         strict::run returnCode "$filter" "$1"
@@ -3683,7 +3862,9 @@ array::filter() {
 #       echo "\$index will not be updated"
 #   fi
 #
-# Returns success if $1 is found in the list of other arguments.
+# Returns success if $2 is found in the list of other arguments. Returns false
+# (1) without assigning anything when the variable name is not a plain
+# variable name.
 array::indexOf() {
     local check index needle target
 
@@ -3691,6 +3872,12 @@ array::indexOf() {
     needle=${2-}
     shift 2
     index=0
+
+    # The name is passed to "local" and assigned by reference, where an
+    # array subscript would be evaluated. Only allow plain variable names.
+    if [[ "$target" != [a-zA-Z_]* || "$target" == *[!a-zA-Z0-9_]* ]]; then
+        return 1
+    fi
 
     for check in "$@"; do
         if [[ "$needle" == "$check" ]]; then
@@ -3712,15 +3899,30 @@ array::indexOf() {
 # $2    - Joiner
 # $3-$@ - Elements to join
 #
-# Returns nothing.
+# The joiner is used as-is; "%" and "\" in it have no special meaning.
+#
+# Returns nothing. Returns false (1) without assigning anything when the
+# variable name is not a plain variable name.
 array::join() {
-    local joiner result target
+    local format joiner result target
 
     target=${1-}
     joiner=${2-}
     shift
     shift
-    printf -v result "$joiner%s" "$@"
+
+    # The name is passed to "local" and assigned by reference, where an
+    # array subscript would be evaluated. Only allow plain variable names.
+    if [[ "$target" != [a-zA-Z_]* || "$target" == *[!a-zA-Z0-9_]* ]]; then
+        return 1
+    fi
+
+    # The joiner becomes part of the printf format, so escape the
+    # characters printf treats specially. "--" stops a joiner starting with
+    # a hyphen from being read as an option.
+    format=${joiner//\\/\\\\}
+    format=${format//%/%%}
+    printf -v result -- "$format%s" "$@"
     result=${result:${#joiner}}
 
     local "$target" && assign::value "$target" "$result"
@@ -3728,7 +3930,12 @@ array::join() {
 bpm_include_log=$0
 #!/usr/bin/env bash
 
-. bpm
+# bpm is found on PATH at runtime, so ShellCheck can not follow it.
+# shellcheck disable=SC1091
+# The logging functions run in subshells on purpose and "output" is local to
+# each of them, so ShellCheck's warnings about subshell changes being lost are
+# false positives.
+# shellcheck disable=SC2030,SC2031
 bpm::include array
 bpm::include string
 
@@ -3792,7 +3999,7 @@ log::debug() {
         fi
 
         # Check if debugging is enabled for everything
-        if [[ "$DEBUG" == "*" ]] || [[ "$DEBUG" == "true" ]]; then
+        if [[ "$DEBUG" == "*" ]] || [[ "$DEBUG" == "all" ]] || [[ "$DEBUG" == "true" ]]; then
             log::toFile "DEBUG" "$content" || return $?
             echo "$output" >&2
 
@@ -3804,7 +4011,7 @@ log::debug() {
         list="$DEBUG"
 
         while [[ -n "$list" ]]; do
-            name=${DEBUG%% *}
+            name=${list%% *}
             list=${list#* }
 
             if [[ "$list" == "$name" ]]; then
@@ -3869,7 +4076,7 @@ log::error() {
 #
 # $@          - The message to write.  Arguments are joined into one line.
 # $LOG_COLOR  - When set to a non-empty value, the output is colorized.
-# $_LOG_QUIET - When set to a non-empty value, the output is suppressed.
+# $LOG_QUIET  - When set to a non-empty value, the output is suppressed.
 #
 # Returns nothing.
 log::info() {
@@ -3903,15 +4110,15 @@ log::info() {
 # $LOGFILE - Destination for log messages.
 #
 # Uses the environment variable `$LOGFILE` to determine where to log
-# messages.  Will write a timestamped messsage to that file, creating the file
+# messages.  Will write a timestamped message to that file, creating the file
 # if necessary.
 #
 # If `$LOGFILE` starts with "syslog:", this will use the `logger` command to
 # write a line to syslogd.  The facility defaults to user, but you can use any
 # facility; for example you can use the mail facility by setting
-# `LOGFILE="syslog:mail"`.  Additionally you can set a the tag by adding a
+# `LOGFILE="syslog:mail"`.  Additionally you can set the tag by adding a
 # second ":" followed by the desired tag; for example you can set the tag to
-# myapp by setting `LOGFILE="syslog::myapp".
+# myapp by setting `LOGFILE="syslog::myapp"`.
 #
 # Otherwise, `$LOGFILE` should be set to a filename.  Messages are
 # prefixed with a timestamp.
@@ -3930,7 +4137,7 @@ log::info() {
 #
 # Returns nothing.
 log::toFile() {
-    local logLevel output facility priority tag
+    local facility logLevel loggerCmd output priority tag timestamp
 
     logLevel=$1
 
@@ -3981,8 +4188,10 @@ log::toFile() {
         loggerCmd[${#loggerCmd[@]}]=$2
         "${loggerCmd[@]}"
     elif [[ -n "${LOGFILE-}" ]]; then
-        string::prefixLines output "$(date -Iseconds) $logLevel: " "$2" || return $?
-        echo "$output" >> "$WICK_LOGFILE"
+        # Older BSD and macOS versions of date do not support -I.
+        timestamp=$(date -Iseconds 2> /dev/null) || timestamp=$(date +%Y-%m-%dT%H:%M:%S%z) || return $?
+        string::prefixLines output "$timestamp $logLevel: " "$2" || return $?
+        echo "$output" >> "$LOGFILE"
     fi
 }
 
@@ -4024,7 +4233,9 @@ log::warn() {
 }
 bpm_include_path=$0
 #!/usr/bin/env bash
-. bpm
+
+# bpm is found on PATH at runtime, so ShellCheck can not follow it.
+# shellcheck disable=SC1091
 bpm::include assign
 bpm::include log
 
@@ -4036,23 +4247,56 @@ bpm::include log
 # $2 - Path to resolve.
 # $3 - Path to resolve against (defaults to current directory).
 #
+# The path is resolved the same way `cd` resolves it, so symbolic links in the
+# path are kept and `..` removes the previous path component. `$CDPATH` is not
+# used. The current directory and `$OLDPWD` are left unchanged.
+#
 # Returns true (0) when everything works. Returns false (1) when the directory
-# does not exist (thus it can't be resolved). Returns false (2) when the
-# path to resolve against does not exist.
+# does not exist (thus it can't be resolved), when the destination is not a
+# plain variable name, or when the current directory can not be restored.
+# Returns false (2) when the path to resolve against does not exist.
 path::absoluteDir() {
-    local oldDir result
+    local CDPATH OLDPWD oldDir result target
 
-    oldDir=$PWD
-
-    if [[ -n "${3-}" ]]; then
-        cd "$3" 2> /dev/null || return 2
+    # The name is passed to "local" and assigned by reference, where an
+    # array subscript would be evaluated. Only allow plain variable names.
+    if [[ "${1-}" != [a-zA-Z_]* || "${1-}" == *[!a-zA-Z0-9_]* ]]; then
+        return 1
     fi
 
-    cd "$2" 2> /dev/null || return 1
-    result=$PWD
-    cd "$oldDir"
+    # CDPATH would make "cd" pick other directories and write to stdout.
+    # OLDPWD is local so the caller's value is not changed by "cd".
+    CDPATH=
+    oldDir=$PWD
 
-    local "${1-}" && assign::value "$1" "$result"
+    # A leading "-" would make "cd" treat the path as an option, or as
+    # $OLDPWD when it is only "-", so these paths get a "./" prefix.
+    if [[ -n "${3-}" ]]; then
+        target=$3
+
+        if [[ "$target" == -* ]]; then
+            target=./$target
+        fi
+
+        cd "$target" 2> /dev/null || return 2
+    fi
+
+    target=${2-}
+
+    if [[ "$target" == -* ]]; then
+        target=./$target
+    fi
+
+    if ! cd "$target" 2> /dev/null; then
+        cd "$oldDir" 2> /dev/null || return 1
+
+        return 1
+    fi
+
+    result=$PWD
+    cd "$oldDir" 2> /dev/null || return 1
+
+    local "$1" && assign::value "$1" "$result"
 }
 
 
@@ -4063,16 +4307,40 @@ path::absoluteDir() {
 # $2 - File path to resolve.
 # $3 - Path to resolve against (defaults to current directory).
 #
-# Returns true (0) when everything works. Returns error codes from
+# Only the directory part of the path needs to exist. Trailing slashes are
+# removed, so `some/dir/` is resolved like `some/dir`.
+#
+# Returns true (0) when everything works. Returns false (1) when the
+# destination is not a plain variable name. Returns error codes from
 # path::absoluteDir when there are problems.
 path::absoluteFile() {
-    local fileDir result
+    local fileDir name result
 
-    path::dirname fileDir "$2"
+    # The name is passed to "local" and assigned by reference, where an
+    # array subscript would be evaluated. Only allow plain variable names.
+    if [[ "${1-}" != [a-zA-Z_]* || "${1-}" == *[!a-zA-Z0-9_]* ]]; then
+        return 1
+    fi
+
+    name=${2-}
+
+    while [[ "$name" == */ && "$name" != / ]]; do
+        name=${name%/}
+    done
+
+    path::dirname fileDir "$name"
     path::absoluteDir result "$fileDir" ${3+"$3"} || return $?
     result=${result%/}
+    name=${name##*/}
 
-    local "${1-}" && assign::value "$1" "$result/${2##*/}"
+    if [[ -z "$name" ]]; then
+        # The path was "/" or empty.
+        local "$1" && assign::value "$1" "${result:-/}"
+
+        return
+    fi
+
+    local "$1" && assign::value "$1" "$result/$name"
 }
 
 
@@ -4099,33 +4367,49 @@ path::absoluteFile() {
 #   path::dirname dest dir/
 #   echo "$dest"   # "."
 #
-# Returns nothing.
+# Returns true (0). Returns false (1) without assigning anything when the
+# destination is not a plain variable name.
 path::dirname() {
-    local d p
+    local p
 
-    p=$2
-
-    if [[ "${#p}" -gt 1 ]]; then
-        p=${p%/}
+    # The name is passed to "local" and assigned by reference, where an
+    # array subscript would be evaluated. Only allow plain variable names.
+    if [[ "${1-}" != [a-zA-Z_]* || "${1-}" == *[!a-zA-Z0-9_]* ]]; then
+        return 1
     fi
 
-    if [[ "$p" == */* ]]; then
-        d=${p%/*}
-        local "${1-}" && assign::value "$1" "${d:-/}"
+    p=${2-}
+
+    # Remove trailing slashes, then the last component, then the slashes
+    # before it, the same way as dirname.
+    while [[ "$p" == */ && "$p" != / ]]; do
+        p=${p%/}
+    done
+
+    if [[ "$p" != */* ]]; then
+        local "$1" && assign::value "$1" "."
 
         return
     fi
 
-    local "${1-}" && assign::value "$1" "."
+    p=${p%/*}
+
+    while [[ "$p" == */ ]]; do
+        p=${p%/}
+    done
+
+    local "$1" && assign::value "$1" "${p:-/}"
 }
 
 
 # Performs a single test for a target in the current directory or any parent.
-# When found, supplies the folder name to the destination variable name. The
-# location will be root-relative.
+# When found, supplies the location of the target to the destination variable
+# name. The location will be root-relative (you'll see `/folder/dir/bpm.ini`
+# instead of `../bpm.ini`).
 #
 # $1 - Destination variable name.
-# $2 - The type of test to perform.
+# $2 - The type of test to perform, such as `-f` or `-d`. Any unary file test
+#      that `test` supports can be used.
 # $3 - The target that you are testing.
 #
 # Examples:
@@ -4134,28 +4418,33 @@ path::dirname() {
 #   if ! path::findParentContaining result -f bpm.ini; then
 #       echo "Sorry, did not find the file" >&2
 #   else
-#       echo "Folder containing file: $result"
-#       echo "Full path: $result/bpm.ini"
+#       echo "Full path: $result"
 #   fi
 #
 #   # Search for a particular library
-#   path::findParentContaining -d bpm_modules/is
+#   path::findParentContaining result -d bpm-modules/is
 #
-# Returning success and an empty string is a valid response, so make sure you
-# use the return code from the function.
-#
-# Returns true (0) if the target was found.
+# Returns true (0) if the target was found. Returns false (1) when it was not
+# found or when the destination is not a plain variable name.
 path::findParentContaining() {
     local dir
 
-    dir=$PWD
+    # The name is passed to "local" and assigned by reference, where an
+    # array subscript would be evaluated. Only allow plain variable names.
+    if [[ "${1-}" != [a-zA-Z_]* || "${1-}" == *[!a-zA-Z0-9_]* ]]; then
+        return 1
+    fi
 
-    # Scan parent folders for `bpm.ini`.
+    # Remove the trailing slash when in the root folder.
+    dir=${PWD%/}
+
+    # Scan the current folder and parent folders for the target.
     while true; do
-        # Nasty use of eval, but necessary. Alternatives are welcome.
-        if eval [[ "$2" "$dir/$3" ]]; then
+        # "test" gets the operator and the path as separate arguments, so
+        # nothing in the path is evaluated as code.
+        if test "$2" "$dir/$3"; then
             log::debug "Found target $2: $dir/$3"
-            local "${1-}" && assign::value "$1" "$dir/$3"
+            local "$1" && assign::value "$1" "$dir/$3"
 
             return 0
         fi
@@ -4173,7 +4462,8 @@ path::findParentContaining() {
 bpm_include_ini=$0
 #!/usr/bin/env bash
 
-. bpm
+# bpm is found on PATH at runtime, so ShellCheck can not follow it.
+# shellcheck disable=SC1091
 bpm::include array
 bpm::include assign
 bpm::include string
@@ -4197,34 +4487,33 @@ bpm::include is
 #   ini::parse INI "$iniFileContents"
 #   ini::get target INI
 #   set | grep ^target=
-#   # target=([0]="" [1]="sectionName")
+#   # target=([0]="" [1]="SECTIONNAME")
 #
 #   ini::get target INI sectionName
 #   set | grep ^target=
-#   # target=([0]="keyName")
+#   # target=([0]="KEYNAME")
 #
 #   ini::get target INI sectionName keyName
 #   # target="theValue"
 #
-# Returns nothing
+# Returns 1 if the target or prefix is not a valid variable name.
 ini::get() {
     local keyName target value
 
     target=${1-}
+    ini::isName "$target" || return 1
     shift
-
-    # shellcheck disable=SC2068
-    ini::keyName keyName "$@"
+    ini::keyName keyName "$@" || return 1
 
     if [[ "$#" -lt 3 ]]; then
         if [[ -z "${!keyName+_}" ]]; then
             value=()
         else
+            # keyName is a checked prefix plus hex digits, so this is safe.
             # shellcheck disable=SC1087
             eval "value=( \${$keyName[@]+\"\${$keyName[@]}\"} )"
         fi
 
-        # shellcheck disable=SC2068
         local "$target" && assign::array "$target" ${value[@]+"${value[@]}"}
     elif ! is::set "$keyName"; then
         local "$target" && assign::value "$target" ""
@@ -4243,24 +4532,51 @@ ini::get() {
 #
 # Returns nothing.
 ini::initializePrefix() {
+    local emptySection
+
     assign::array "$1" ""
     ini::keyName emptySection "$1" ""
     assign::array "$emptySection"
 }
 
 
+# Private: Checks that a caller-supplied name is a plain variable name.
+#
+# Prefixes and target variable names are used with "local", "unset",
+# indirect expansion and eval. A name with an array subscript, such as
+# "z[$(cmd)]", would run cmd, so only letters, digits and underscores are
+# allowed, and the name can not start with a digit.
+#
+# $1 - Name to check.
+#
+# Returns 0 if the name is valid, 1 otherwise.
+ini::isName() {
+    [[ "${1-}" == [a-zA-Z_]* && "${1-}" != *[!a-zA-Z0-9_]* ]]
+}
+
+
 # Encode a prefix, section and key in order to generate a safe variable name
 # for Bash. All section names and key names are case insensitive.
 #
-# $1 - Prefix for environment variables, required.
-# $2 - Section, optional. Required if you want to access a key.
-# $3 - Key name, optional.
+# $1 - Target variable for the generated name.
+# $2 - Prefix for environment variables, required.
+# $3 - Section, optional. Required if you want to access a key.
+# $4 - Key name, optional.
+#
+# Examples
+#
+#   ini::keyName name INI sec key
+#   # name="INI_534543_4B4559"
+#
+# Returns 1 if the target or prefix is not a valid variable name.
 ini::keyName() {
     local name part target
 
-    target="$1"
+    target=${1-}
+    ini::isName "$target" || return 1
+    ini::isName "${2-}" || return 1
     shift
-    name="$1"
+    name=$1
 
     if [[ $# -gt 1 ]]; then
         string::toUpper part "$2"
@@ -4283,6 +4599,11 @@ ini::keyName() {
 # $1 - Prefix for environment variables that will be assigned.
 # $2 - INI file contents
 #
+# Lines starting with "#" or ";" (after leading whitespace) are comments and
+# are ignored. Comments after a value are kept as part of the value. A
+# backslash escapes the next character ("\\" is one backslash) and a
+# backslash at the end of a line joins it with the next line.
+#
 # Variables are stored in memory, encoded in hex to ensure the variable names
 # are valid variables.
 #
@@ -4295,42 +4616,52 @@ ini::keyName() {
 # example, the INI on the left will be parsed into variables similar to the
 # right side. Keep in mind that section names and keys are case insensitive.
 #
-# [Section1]       PREFIX=(SECTION1 SECTION2
-# Key=value
-# kEy=value2       PREFIX_SECTION1=(KEY)
+#     [Section1]       PREFIX=(SECTION1 SECTION2
+#     Key=value
+#     kEy=value2       PREFIX_SECTION1=(KEY)
 #
-# [Section2]       PREFIX_SECTION2=(ANOTHER)
-# another=value
-#                  PREFIX_SECTION1_KEY=(value value2 value3)
-# [SECTION1]
-# KEY=value3       PREFIX_SECTION2_ANOTHER=value
+#     [Section2]       PREFIX_SECTION2=(ANOTHER)
+#     another=value
+#                      PREFIX_SECTION1_KEY=(value value2 value3)
+#     [SECTION1]
+#     KEY=value3       PREFIX_SECTION2_ANOTHER=value
 #
 # You should not use the generated environment variables directly. Instead, use
 # the other utility functions (eg. `ini::get`) to access the values.
 #
-#     $1: Prefix for variables.
-#     $2: INI file contents
+# The prefix must be a plain variable name (letters, digits and underscores,
+# not starting with a digit). Use `ini::prefix` to get one that is not in use;
+# a prefix that matches a variable used inside these functions, such as
+# `value` or `sections`, does not work.
+#
+# Returns 1 if the prefix is not a valid variable name.
 ini::parse() {
-    local IFS line prefix section
+    local IFS key line prefix section value
 
-    prefix=$1
+    prefix=${1-}
+    ini::isName "$prefix" || return 1
     section=
     IFS=$'\n'
     ini::initializePrefix "$prefix"
 
+    # The line is read without -r on purpose: backslash escapes and line
+    # continuations have always been supported.
+    # shellcheck disable=SC2162
     while read line; do
         string::trim line "$line"
 
-        #: Eliminate comments starting with # or ;
-        line=${line#\#*}
-        line=${line#;*}
+        #: Skip comments starting with # or ;
+        if [[ "${line:0:1}" == "#" || "${line:0:1}" == ";" ]]; then
+            continue
+        fi
 
         if [[ "${line:0:1}" == '[' ]] && [[ "${line:${#line}-1}" == "]" ]]; then
             #: Remove brackets
             line=${line:1:${#line}-2}
             string::trim section "$line"
         elif [[ -n "$line" ]]; then
-            IFS="=" read key value <<< "$line"
+            #: -r because backslashes were already handled above.
+            IFS="=" read -r key value <<< "$line"
             string::trim key "$key"
 
             if [[ -n "$key" ]]; then
@@ -4338,7 +4669,7 @@ ini::parse() {
                 ini::set "$prefix" "$section" "$key" "$value"
             fi
         fi
-    done <<< "$2"
+    done <<< "${2-}"
 }
 
 
@@ -4346,9 +4677,11 @@ ini::parse() {
 #
 # $1 - Destination variable name for the INI prefix.
 #
-# Returns nothing.
+# Returns 1 if the destination is not a valid variable name.
 ini::prefix() {
     local prefix
+
+    ini::isName "${1-}" || return 1
 
     #: 1 in 32k
     prefix="ini_${RANDOM}"
@@ -4366,15 +4699,21 @@ ini::prefix() {
 # memory by unsetting environment variables. If no section is specified,
 # removes all of the INI from memory.
 #
+# Removing the root section (the section named "") removes its keys but
+# keeps the section, so keys added to it later are still written first.
+#
 # $1 - Prefix for environment variables, required.
 # $2 - Section name, optional.
 # $3 - Key name, optional.
 #
-# Returns nothing.
+# Returns 1 if the prefix is not a valid variable name.
 ini::remove() {
-    local index key keys encoded IFS upper
+    local encoded key keys upper
 
-    IFS=$'\n' # Needed for array slicing before Bash 4.0-rc1
+    ini::isName "${1-}" || return 1
+
+    # Lists are read with ini::get. assign::byRef would unset this
+    # function's local "keys" and write to the caller's variable instead.
 
     if [[ $# -gt 2 ]]; then
         # Remove key
@@ -4383,23 +4722,26 @@ ini::remove() {
 
         # Remove key from the section
         ini::keyName encoded "$1" "$2"
-        assign::byRef keys "$encoded"
+        ini::get keys "$1" "$2"
         string::toUpper upper "$3"
 
-        if array::indexOf index "$upper" ${keys[@]+"${keys[@]}"}; then
-            keys=("${keys[@]:0:index}" "${keys[@]:index+1}")
+        # Only update an existing key list, otherwise removing a missing
+        # key would create a list for a section that does not exist.
+        if array::contains "$upper" ${keys[@]+"${keys[@]}"}; then
+            ini::removeFromList "$encoded" "$upper" "${keys[@]}"
         fi
-
-        assign::array "$encoded" ${keys[@]+"${keys[@]}"}
     elif [[ $# -gt 1 ]]; then
         # Remove keys from section
         ini::keyName encoded "$1" "$2"
-        assign::byRef keys "$encoded"
+        ini::get keys "$1" "$2"
 
-        if [[ "${#keys[@]}" -gt 0 ]]; then
-            for key in "${keys[@]}"; do
-                ini::remove "$1" "$2" "$key"
-            done
+        for key in ${keys[@]+"${keys[@]}"}; do
+            ini::remove "$1" "$2" "$key"
+        done
+
+        # The root section is always the first one in the list; keep it.
+        if [[ -z "$2" ]]; then
+            return 0
         fi
 
         # Remove the section
@@ -4407,26 +4749,52 @@ ini::remove() {
 
         # Remove the section from the list of sections
         ini::keyName encoded "$1"
-        assign::byRef keys "$encoded"
+        ini::get keys "$1"
         string::toUpper upper "$2"
 
-        if array::indexOf index "$upper" ${keys[@]+"${keys[@]}"}; then
-            keys=("${keys[@]:0:index}" "${keys[@]:index+1}")
+        if array::contains "$upper" ${keys[@]+"${keys[@]}"}; then
+            ini::removeFromList "$encoded" "$upper" "${keys[@]}"
         fi
-
-        assign::array "$encoded" ${keys[@]+"${keys[@]}"}
     else
         # Remove sections
-        ini::keyName encoded "$1"
-        assign::byRef keys "$1"
+        ini::get keys "$1"
 
-        for key in "${keys[@]}"; do
+        for key in ${keys[@]+"${keys[@]}"}; do
             ini::remove "$1" "$key"
         done
 
-        # Remove the list
-        unset "$1"
+        # Remove the root section's key list and the list of sections
+        ini::keyName encoded "$1" ""
+        unset "$encoded" "$1"
     fi
+}
+
+
+# Private: Writes a list to a variable, leaving out one entry.
+#
+# Array slices ("${list[@]:1}") are joined into one word by Bash 3.2 when
+# IFS does not start with a space, so the list is filtered with a loop.
+#
+# $1 - Variable name for the new list.
+# $2 - Entry to leave out.
+# $@ - Entries of the list.
+#
+# Returns nothing.
+ini::removeFromList() {
+    local entry list skip target
+
+    target=$1
+    skip=$2
+    shift 2
+    list=()
+
+    for entry in "$@"; do
+        if [[ "$entry" != "$skip" ]]; then
+            list[${#list[@]}]=$entry
+        fi
+    done
+
+    assign::array "$target" ${list[@]+"${list[@]}"}
 }
 
 
@@ -4440,16 +4808,19 @@ ini::remove() {
 # $3 - Key, required.
 # $4 - Value, required.
 #
-# Returns nothing.
+# Returns 1 if the prefix is not a valid variable name.
 ini::set() {
     local keyEncoded keys keyUpper previousValue sectionEncoded sectionUpper sections
 
-    assign::byRef sections "$1"
+    ini::isName "${1-}" || return 1
 
-    if ! is::array sections; then
+    # Values are read with ini::get. assign::byRef and assign::value would
+    # unset this function's locals and write to the caller's variables.
+    if ! is::array "$1"; then
         ini::initializePrefix "$1"
-        sections=("")
     fi
+
+    ini::get sections "$1"
 
     string::toUpper sectionUpper "$2"
     ini::keyName sectionEncoded "$1" "$2"
@@ -4457,7 +4828,7 @@ ini::set() {
     ini::keyName keyEncoded "$1" "$2" "$3"
 
     if array::contains "$sectionUpper" ${sections[@]+"${sections[@]}"}; then
-        assign::byRef keys "$sectionEncoded"
+        ini::get keys "$1" "$2"
     else
         sections[${#sections[@]}]=$sectionUpper
         assign::array "$1" "${sections[@]}"
@@ -4465,13 +4836,8 @@ ini::set() {
     fi
 
     if array::contains "$keyUpper" ${keys[@]+"${keys[@]}"}; then
-        if ! is::array "$keyEncoded"; then
-            assign::value previousValue "${!keyEncoded}"
-            previousValue=( "$previousValue" )
-        else
-            assign::byRef previousValue "$keyEncoded"
-        fi
-
+        # A single value is a string and "${previousValue[@]}" still works.
+        ini::get previousValue "$1" "$2" "$3"
         assign::array "$keyEncoded" "${previousValue[@]}" "$4"
     else
         keys[${#keys[@]}]=$keyUpper
@@ -4493,15 +4859,17 @@ ini::set() {
 # $1 - Destination variable name for the string.
 # $2 - INI prefix
 #
-# Returns nothing.
+# Returns 1 if the destination or prefix is not a valid variable name.
 ini::toString() {
     local key keys nl prefix result section sections value values
 
-    prefix=$2
+    ini::isName "${1-}" || return 1
+    prefix=${2-}
     nl=$'\n'
-    ini::get sections "$prefix"
+    ini::get sections "$prefix" || return 1
     result=
-    for section in "${sections[@]}"; do
+
+    for section in ${sections[@]+"${sections[@]}"}; do
         keys=()
         ini::get keys "$prefix" "$section"
 
@@ -4509,7 +4877,7 @@ ini::toString() {
             # Skipping the section name for root entries always works
             # because it's always hardcoded as the first section name.
             if [[ -n "$section" ]]; then
-                result="$result[$section]$nl"
+                result="${result}[$section]$nl"
             fi
 
             for key in "${keys[@]}"; do
@@ -4521,7 +4889,7 @@ ini::toString() {
                         result="$result$key=$value$nl"
                     done
                 else
-                    result="$result$key=$values$nl"
+                    result="$result$key=${values[0]}$nl"
                 fi
             done
 
@@ -4534,8 +4902,8 @@ ini::toString() {
 # Sets the PATH environment variable to add the following values, in this
 # order:
 #
-# 1. The `bpm/.bin` folder in the current directory or the first parent that
-#    contains a `bpm.ini` file.
+# 1. The `bpm-modules/.bin` folder in the current directory or the first
+#    parent that contains a `bpm.ini` file.
 # 2. The user's `~/.bpm/.bin` folder.
 # 3. The system's `/usr/lib/bpm/.bin` folder.
 # 4. The rest of the existing PATH.
@@ -4548,7 +4916,7 @@ bpm::addLocationsToPath() {
 
     # Add the system location
     bpm::prependToPath /usr/lib/bpm/.bin "global libraries"
-    bpm::prependToPath ~/.bpm-modules/.bin "user libraries"
+    bpm::prependToPath ~/.bpm/.bin "user libraries"
     bpm::findParentIni ini
 
     if [[ -n "$ini" ]]; then
@@ -4582,6 +4950,8 @@ bpm::addToInstallList() {
 
             return 1
         fi
+
+        return 0
     fi
 
     BPM_INSTALL_LIST[${#BPM_INSTALL_LIST[@]}]=$1
@@ -4681,7 +5051,8 @@ bpm::downloadPackageFromDirectory() {
 
     dest="$1/$2"
     log::debug "Copying folder: $3"
-    cp -r "$3" "$dest" || return 1
+    mkdir -p "$1" || return 1
+    cp -R "$3" "$dest" || return 1
     bpm::fixPackageNesting "$dest"
 }
 
@@ -4710,7 +5081,7 @@ bpm::downloadPackageFromFile() {
 
 
 
-# Downloads a package from the package registry.
+# Downloads a package from a URL.
 #
 # $1 - Library directory for installation.
 # $2 - Package name.
@@ -4728,7 +5099,7 @@ bpm::downloadPackageFromHttp() {
     bpm::getUrl "$3" > "$dest/.bpm-archive" || return 2
     bpm::expandArchive "$dest" ".bpm-archive" || return 3
     rm "$dest/.bpm-archive" || return 1
-    bpm::fixPackageNesting "$1/$2"
+    bpm::fixPackageNesting "$dest"
 }
 
 
@@ -4742,7 +5113,7 @@ bpm::downloadPackageFromHttp() {
 # Returns true (0) on success. Returns 1 if there is a strange filesystem
 # error (can't copy, can't make directory). Returns 2 when the files can't be
 # downloaded. Returns 3 if there is no download URL in the package's
-# descriptor.
+# descriptor or if the archive can not be expanded.
 bpm::downloadPackageFromRegistry() {
     local definitionPrefix dest iniData url
 
@@ -4770,8 +5141,8 @@ bpm::downloadPackageFromRegistry() {
     dest="$1/$2"
     mkdir -p "$dest" || return 1
     log::debug "Downloading: $url"
-    bpm::getUrl "$url" > "$dest/.bpm-archive"
-    bpm::expandArchive "$dest" ".bpm-archive"
+    bpm::getUrl "$url" > "$dest/.bpm-archive" || return 2
+    bpm::expandArchive "$dest" ".bpm-archive" || return 3
     rm "$dest/.bpm-archive" || return 1
     bpm::fixPackageNesting "$dest"
 }
@@ -4788,16 +5159,22 @@ bpm::downloadPackageFromRegistry() {
 # if one works and does not return an error. An alternative would be using
 # `file`, but that is not well supported across systems.
 #
+# Archives come from the internet and are often expanded with `sudo` for
+# global installs. Files get the owner of the user running bpm instead of the
+# owner recorded in the archive (`tar -o`), and set-user-ID and set-group-ID
+# bits are removed afterwards, so a package can not plant a setuid program.
+#
 # Returns true (0) on success. Returns 1 if the archive type could not be
 # determined. Returns 2 if there's a problem during extraction, such as
 # being unable to write files.
 bpm::expandArchive() {
     (
-        cd "$1"
+        cd "$1" || return 2
 
         if unzip -t "$2" &> /dev/null; then
             log::debug "Detected zip file archive."
             unzip "$2" &> /dev/null || return 2
+            bpm::removeSetId || return 2
 
             return 0
         fi
@@ -4805,7 +5182,8 @@ bpm::expandArchive() {
         # This can work for .gz and .bz2 files.
         if tar tf "$2" &> /dev/null; then
             log::debug "Detected tar archive."
-            tar xf "$2" || return 2
+            tar xof "$2" || return 2
+            bpm::removeSetId || return 2
 
             return 0
         fi
@@ -4813,14 +5191,16 @@ bpm::expandArchive() {
         # Just in case the above does not work.
         if tar tfz "$2" &> /dev/null; then
             log::debug "Detected tar.gz archive."
-            tar xfz "$2" || return 2
+            tar xofz "$2" || return 2
+            bpm::removeSetId || return 2
 
             return 0
         fi
 
         if tar tfj "$2" &> /dev/null; then
             log::debug "Detected tar.bz2 archive."
-            tar xfj "$2" || return 2
+            tar xofj "$2" || return 2
+            bpm::removeSetId || return 2
 
             return 0
         fi
@@ -4855,7 +5235,7 @@ bpm::findParentIni() {
 # $1 - Path name to check.
 #
 # Returns true (0) upon success. Returns 1 when the specified directory does
-# not exist or if it is not a directory.
+# not exist, if it is not a directory, or if the files can not be moved.
 bpm::fixPackageNesting() {
     local files restoreDotglob tempDir
 
@@ -4870,12 +5250,21 @@ bpm::fixPackageNesting() {
     files=("$1/"*)
     eval "$restoreDotglob"
 
-    if [[ "${#files[@]}" -eq 1 && -d "${files[0]}" ]]; then
+    # A symbolic link to a directory is not unnested. Moving it into place
+    # would turn the package folder into a link to somewhere else.
+    if [[ "${#files[@]}" -eq 1 && -d "${files[0]}" && ! -L "${files[0]}" ]]; then
         log::debug "Unnesting: ${files[0]}"
         tempDir="$1.temp.$$"
-        mv "${files[0]}" "$tempDir"
-        rmdir "$1"
-        mv "$tempDir" "$1"
+
+        if [[ -e "$tempDir" || -L "$tempDir" ]]; then
+            log::error "Temporary folder already exists: $tempDir"
+
+            return 1
+        fi
+
+        mv "${files[0]}" "$tempDir" || return 1
+        rmdir "$1" || return 1
+        mv "$tempDir" "$1" || return 1
     fi
 }
 
@@ -4964,9 +5353,12 @@ EOF
 #
 # See `bpm::installPackage()` for more details.
 #
-# This returns true (0) on success.
+# This returns true (0) on success. Returns 1 when there is nothing to install,
+# when an option is not known, when the versions in `bpm.ini` conflict, or
+# when the last package fails to install. The other packages are still
+# installed when one fails.
 bpm::install() {
-    local binDir iniFile libDir package versionVar
+    local binDir iniFile libDir package result versionVar
 
     BPM_INSTALL_LIST=()
 
@@ -4978,8 +5370,8 @@ bpm::install() {
         fi
 
         log::debug "Install is using INI: $iniFile"
-        bpm::packagesFromIni "$iniFile" dependencies
-        bpm::packagesFromIni "$iniFile" devDependencies
+        bpm::packagesFromIni "$iniFile" dependencies || return 1
+        bpm::packagesFromIni "$iniFile" devDependencies || return 1
         libDir="${iniFile%/*}/bpm-modules"
         binDir="$libDir/.bin"
     else
@@ -4998,8 +5390,14 @@ bpm::install() {
             shift
         fi
 
-        if [[ "$1" == -* ]]; then
+        if [[ "${1-}" == -* ]]; then
             log::warn "Unknown option: $1"
+
+            return 1
+        fi
+
+        if [[ -z "${1-}" ]]; then
+            log::error "No package name specified."
 
             return 1
         fi
@@ -5008,16 +5406,27 @@ bpm::install() {
         bpm::addToInstallList "$1" "${2:-*}"
     fi
 
-    # Now install everything
+    # Now install everything. Keep going when one package fails so the
+    # others still get installed.
+    #
+    # The result is the result of the last package, as it always was. Many
+    # bpm.ini files list devDependencies that are not in the registry (such
+    # as embed-docs), so failing when any package fails would make
+    # "bpm install" fail in those projects.
+    result=0
+
     if [[ "${#BPM_INSTALL_LIST[@]}" -gt 0 ]]; then
         for package in "${BPM_INSTALL_LIST[@]}"; do
             string::toHex versionVar "$package"
             versionVar="BPM_INSTALL_LIST_$versionVar"
-            bpm::installPackage "$libDir" "$binDir" "$package" "${!versionVar}"
+            result=0
+            bpm::installPackage "$libDir" "$binDir" "$package" "${!versionVar}" || result=$?
         done
     else
         log::debug "No packages to install."
     fi
+
+    return "$result"
 }
 
 
@@ -5054,14 +5463,24 @@ bpm::install() {
 #   executable wrapper scripts. The wrappers will be created as
 #   `$BIN_DIR/$COMMAND_NAME`.
 #
-# This returns true (0) on success. Returns 1 if there is any issue downloading
-# the package.
+# This returns true (0) on success. Returns 1 if the package name is invalid,
+# if there is any issue downloading the package, if its include file or
+# programs can not be set up, or if a dependency fails to install.
 bpm::installPackage() {
-    local dependency dependencies package packagePrefix version
+    local dependency dependencies package packagePrefix result version
 
     # All packages are in lowercase. INI reading might return them in any
     # capitalization.
     string::toLower package "$3"
+
+    # The name becomes a directory under the library folder and is removed
+    # again when the download fails, so it must not be able to point
+    # anywhere else.
+    if ! bpm::isPackageName "$package"; then
+        log::error "Invalid package name: $3"
+
+        return 1
+    fi
 
     # See if it is already installed.
     if [[ -d "$1/$package" ]]; then
@@ -5074,7 +5493,10 @@ bpm::installPackage() {
 
     if ! bpm::downloadPackage "$1" "$package" "$4"; then
         log::error "Error downloading package."
-        rm -rf "${1:?}/$2"
+
+        # Remove the partially installed package so a later install does
+        # not treat it as already installed.
+        rm -rf "${1:?}/${package:?}"
 
         return 1
     fi
@@ -5090,18 +5512,61 @@ bpm::installPackage() {
     fi
 
     # Install
-    bpm::linkIncludeFile "$1" "$package" "$packagePrefix"
-    bpm::linkPrograms "$1" "$2" "$package" "$packagePrefix"
+    result=0
+    bpm::linkIncludeFile "$1" "$package" "$packagePrefix" || result=1
+    bpm::linkPrograms "$1" "$2" "$package" "$packagePrefix" || result=1
 
     # Install any dependencies
     ini::get dependencies "$packagePrefix" dependencies
 
-    if [[ "${#dependencies[@]}" ]]; then
+    if [[ "${#dependencies[@]}" -gt 0 ]]; then
         for dependency in "${dependencies[@]}"; do
             ini::get version "$packagePrefix" dependencies "$dependency"
-            bpm::installPackage "$1" "$2" "$dependency" "$version"
+            bpm::installPackage "$1" "$2" "$dependency" "$version" || result=1
         done
     fi
+
+    return "$result"
+}
+
+
+# Determines if a string is a safe package name. Package names come from
+# the command line and from the `bpm.ini` files of downloaded packages. They
+# are used as a directory name inside the library folder and as part of the
+# registry URL, so they must not contain slashes, must not start with a
+# period, and must not be empty.
+#
+# $1 - Name to check.
+#
+# Examples
+#
+#   bpm::isPackageName "embed-docs"  # true
+#   bpm::isPackageName "../etc"      # false
+#
+# Returns true (0) if the name is safe to use, 1 otherwise.
+bpm::isPackageName() {
+    [[ "${1-}" == [a-zA-Z0-9_]* && "${1-}" != *[!a-zA-Z0-9_.-]* ]]
+}
+
+
+# Determines if a path from a package's `bpm.ini` stays inside the package.
+# The path must be relative and must not contain a `..` component.
+#
+# $1 - Path to check.
+#
+# Examples
+#
+#   bpm::isRelativePath "lib/libfoo"   # true
+#   bpm::isRelativePath "/etc/passwd"  # false
+#   bpm::isRelativePath "../other/x"   # false
+#
+# Returns true (0) when the path is safe to use, 1 otherwise.
+bpm::isRelativePath() {
+    case "/${1-}/" in
+        //* | */../*)
+            return 1
+            ;;
+    esac
 }
 
 
@@ -5111,9 +5576,11 @@ bpm::installPackage() {
 # $2 - Package name.
 # $3 - INI prefix.
 #
-# Returns nothing.
+# Returns true (0) on success or when the package has no include file.
+# Returns 1 when the include file is outside the package, does not exist,
+# or the wrapper can not be written.
 bpm::linkIncludeFile() {
-    local include
+    local include quoted
 
     ini::get include "$3" package include
 
@@ -5123,6 +5590,12 @@ bpm::linkIncludeFile() {
         return 0
     fi
 
+    if ! bpm::isRelativePath "$include"; then
+        log::error "Library wants to include $include but it is outside of the package."
+
+        return 1
+    fi
+
     if [[ ! -f "$1/$2/$include" ]]; then
         log::error "Library wants to include $include but file does not exist."
 
@@ -5130,15 +5603,19 @@ bpm::linkIncludeFile() {
     fi
 
     if [[ ! -d "$1/.include" ]]; then
-        mkdir "$1/.include"
+        mkdir "$1/.include" || return 1
     fi
 
+    # The file name comes from the package. Quote it so it can not break out
+    # of the generated script. The package name was already checked by
+    # bpm::isPackageName.
+    printf -v quoted '%q' "./$include"
     log::debug "Writing wrapper .include/$2 -> $2/$include"
-    cat > "$1/.include/$2" <<EOF
+    cat > "$1/.include/$2" <<EOF || return 1
 #!/usr/bin/env bash
 # Generated include file for bpm
 pushd "\${BASH_SOURCE[0]%/*}/../$2" &>/dev/null
-. "./$include"
+. $quoted
 popd &> /dev/null
 EOF
 }
@@ -5151,9 +5628,16 @@ EOF
 # $3 - Package name.
 # $4 - INI prefix.
 #
-# Returns nothing.
+# Each wrapper is named after the file it runs. An existing file in the bin
+# folder is only replaced when it is a wrapper that bpm generated, so a
+# package can not replace other programs, such as ones in `/usr/bin` during
+# a global install.
+#
+# Returns true (0) on success or when there are no programs. Returns 1 when
+# a program is outside the package, does not exist, would replace a file
+# that bpm did not generate, or the wrapper can not be written.
 bpm::linkPrograms() {
-    local dest libFolderResolved oldPwd programs src
+    local dest libFolderResolved oldPwd programs quoted src
 
     ini::get programs "$4" install
 
@@ -5165,15 +5649,21 @@ bpm::linkPrograms() {
 
     # This is necessary to support for globally installed packages.
     oldPwd=$PWD
-    cd "$1/$3"
+    cd "$1/$3" || return 1
     libFolderResolved=$PWD
-    cd "$oldPwd"
+    cd "$oldPwd" || return 1
 
     for src in "${programs[@]}"; do
         ini::get dest "$4" install "$src"
 
         if [[ -z "$dest" ]]; then
             log::error "Destination is empty for program: $src"
+
+            return 1
+        fi
+
+        if ! bpm::isRelativePath "$dest"; then
+            log::error "Program is outside of the package: $dest"
 
             return 1
         fi
@@ -5185,12 +5675,26 @@ bpm::linkPrograms() {
         fi
 
         if [[ ! -d "$2" ]]; then
-            mkdir -p "$2"
+            mkdir -p "$2" || return 1
         fi
 
         src=${dest##*/}
+
+        if [[ -e "$2/$src" || -L "$2/$src" ]] && ! grep -q "^# Generated command file for bpm$" "$2/$src" 2> /dev/null; then
+            log::error "Refusing to replace a file that bpm did not create: $2/$src"
+
+            return 1
+        fi
+
+        # The path comes from the package. Quote it so it can not break out
+        # of the generated script.
+        printf -v quoted '%q' "$libFolderResolved/$dest"
         log::debug "Writing program wrapper $src -> $3/$dest"
-        cat > "$2/$src" <<EOF
+
+        # Remove an old wrapper first. Writing to it would follow it if it
+        # were a symbolic link.
+        rm -f "${2:?}/${src:?}"
+        cat > "$2/$src" <<EOF || return 1
 #!/usr/bin/env bash
 # Generated command file for bpm
 bpm::isSourced() {
@@ -5198,12 +5702,12 @@ bpm::isSourced() {
 }
 
 if bpm::isSourced; then
-    . "$libFolderResolved/$dest" \${@+"\$@"}
+    . $quoted \${@+"\$@"}
 else
-    "$libFolderResolved/$dest" \${@+"\$@"}
+    $quoted \${@+"\$@"}
 fi
 EOF
-        chmod 755 "$2/$src"
+        chmod 755 "$2/$src" || return 1
     done
 }
 
@@ -5250,18 +5754,28 @@ bpm::prependToPath() {
 
     # Find the resolved location
     oldPwd=$PWD
-    cd "$1"
+    cd "$1" || return
     log::debug "Prepending $2 to path: $PWD"
     PATH="$PWD:$PATH"
-    cd "$oldPwd"
+    cd "$oldPwd" || return
+}
+
+
+# Removes the set-user-ID and set-group-ID bits from every regular file in
+# the current directory and its subdirectories. Used after expanding an
+# archive. Symbolic links are not followed.
+#
+# Returns true (0) on success, something else if `find` or `chmod` fails.
+bpm::removeSetId() {
+    find . -type f \( -perm -4000 -o -perm -2000 \) -exec chmod u-s,g-s {} +
 }
 
 
 # Runs a script as defined in a `bpm.ini` file after setting up the PATH
 # to include, in this order:
 #
-# 1. The `bpm/.bin` folder in the current directory or the first parent that
-#    contains a `bpm.ini` file.
+# 1. The `bpm-modules/.bin` folder in the current directory or the first
+#    parent that contains a `bpm.ini` file.
 # 2. The user's `~/.bpm/.bin` folder.
 # 3. The system's `/usr/lib/bpm/.bin` folder.
 # 4. The rest of the existing PATH.
@@ -5284,7 +5798,7 @@ bpm::run() {
     ini::prefix iniPrefix
     ini::parse "$iniPrefix" "$(cat "$iniFile")"
 
-    if [[ -z "$1" ]]; then
+    if [[ -z "${1-}" ]]; then
         ini::get list "$iniPrefix" scripts
 
         if [[ "${#list[@]}" -eq 0 ]]; then
@@ -5318,14 +5832,20 @@ bpm::run() {
 
     # Go to the directory containing `bpm.ini` so there's a consistent place
     # where the command is executed.
-    cd "${iniFile%/*}"
+    cd "${iniFile%/*}/" || return 1
 
     # Display the command to be executed.
     echo "$cmd $*"
 
-    # Add the extra arguments to the command that's being executed.
-    # shellcheck disable=SC2068
-    eval "$cmd ; exit \$?"
+    # Add the extra arguments to the command that's being executed. They are
+    # passed as "$@" so they are not evaluated again. Without arguments the
+    # command runs exactly as written. "exit" goes on its own line so a
+    # script ending in ";" or a comment still exits with its status.
+    if [[ "$#" -gt 0 ]]; then
+        eval "$cmd "'"$@"'$'\n''exit $?'
+    fi
+
+    eval "$cmd"$'\n''exit $?'
 }
 
 

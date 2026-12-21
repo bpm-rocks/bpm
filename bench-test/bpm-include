@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# shellcheck disable=SC1091 # bpm is found in PATH at run time.
 
 . bpm
 bpm::include bench

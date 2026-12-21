@@ -1,0 +1,218 @@
+#!/usr/bin/env bash
+# bpm, the set up and the fixtures are found at run time. unittest calls the
+# test cases, and the tests replace functions with stubs (SC2317 is the older
+# ShellCheck name of SC2329).
+# shellcheck disable=SC1091,SC2317,SC2329
+. bpm
+bpm::include unittest
+unittest::run
+
+unittest::setup() {
+    . ../setup ../..
+    mkdir -p modules/sample/bin
+    ini::prefix TEST_PREFIX
+}
+
+unittest::teardown() {
+    bpmTest::teardown
+}
+
+# Parses INI text into $TEST_PREFIX.
+#
+# $1 - INI contents.
+parseIni() {
+    ini::parse "$TEST_PREFIX" "$1"
+}
+
+unittest::case::include-file-is-written() {
+    bpmTest::write modules/sample/libsample "SAMPLE_LOADED=true"
+    parseIni $'[package]\ninclude=libsample'
+    bpm::linkIncludeFile modules sample "$TEST_PREFIX" || return 1
+    unset SAMPLE_LOADED
+    . modules/.include/sample
+    [[ "${SAMPLE_LOADED-}" == true ]]
+}
+
+unittest::case::include-without-setting-does-nothing() {
+    parseIni $'[package]\nname=sample'
+    bpm::linkIncludeFile modules sample "$TEST_PREFIX" || return 1
+    [[ ! -e modules/.include ]]
+}
+
+unittest::case::include-outside-the-package-is-refused() {
+    local include
+
+    bpmTest::write modules/other "OTHER_LOADED=true"
+
+    for include in ../other /etc/passwd "lib/../../other"; do
+        ini::remove "$TEST_PREFIX"
+        ini::prefix TEST_PREFIX
+        parseIni "$(printf '[package]\ninclude=%s' "$include")"
+        bpm::linkIncludeFile modules sample "$TEST_PREFIX" 2> /dev/null && return 1
+    done
+
+    [[ ! -e modules/.include/sample ]]
+}
+
+unittest::case::include-file-name-is-quoted() {
+    local name
+
+    # A file name that would run a command if it were not quoted.
+    # shellcheck disable=SC2016
+    name='lib"$(touch pwned)"`touch pwned2`'
+    bpmTest::write "modules/sample/$name" "SAMPLE_LOADED=true"
+    parseIni "$(printf '[package]\ninclude=%s' "$name")"
+    bpm::linkIncludeFile modules sample "$TEST_PREFIX" || return 1
+    unset SAMPLE_LOADED
+    . modules/.include/sample
+    [[ "${SAMPLE_LOADED-}" == true ]] || return 1
+    [[ ! -e modules/sample/pwned && ! -e pwned && ! -e modules/sample/pwned2 && ! -e pwned2 ]]
+}
+
+unittest::case::program-wrapper-is-written() {
+    local output
+
+    bpmTest::write modules/sample/bin/sample $'#!/usr/bin/env bash\necho "ran: $*"'
+    chmod 755 modules/sample/bin/sample
+    parseIni $'[install]\nsample=bin/sample'
+    bpm::linkPrograms modules bin sample "$TEST_PREFIX" || return 1
+    [[ -x bin/sample ]] || return 1
+    output=$(bin/sample "a b") || return 1
+    [[ "$output" == "ran: a b" ]]
+}
+
+unittest::case::program-path-is-quoted() {
+    local output
+
+    # Install into a folder whose name would run a command if it were not
+    # quoted.
+    # shellcheck disable=SC2016
+    mkdir 'lib $(touch pwned) "q"'
+    # shellcheck disable=SC2016
+    cd 'lib $(touch pwned) "q"' || return 1
+    bpmTest::write modules/sample/bin/sample $'#!/usr/bin/env bash\necho "ran"'
+    chmod 755 modules/sample/bin/sample
+    parseIni $'[install]\nsample=bin/sample'
+    bpm::linkPrograms "$PWD/modules" "$PWD/bin" sample "$TEST_PREFIX" || return 1
+    output=$(bin/sample) || return 1
+    [[ "$output" == "ran" ]] || return 1
+    [[ ! -e pwned && ! -e ../pwned && ! -e bin/pwned ]]
+}
+
+unittest::case::program-outside-the-package-is-refused() {
+    bpmTest::write modules/other/evil "#!/bin/sh"
+    chmod 755 modules/other/evil
+    parseIni $'[install]\nevil=../other/evil'
+    bpm::linkPrograms modules bin sample "$TEST_PREFIX" 2> /dev/null && return 1
+    [[ ! -e bin/evil ]]
+}
+
+unittest::case::program-absolute-path-is-refused() {
+    parseIni $'[install]\nsh=/bin/sh'
+    bpm::linkPrograms modules bin sample "$TEST_PREFIX" 2> /dev/null && return 1
+    [[ ! -e bin/sh ]]
+}
+
+unittest::case::program-missing-file-is-an-error() {
+    parseIni $'[install]\nsample=bin/sample'
+    bpm::linkPrograms modules bin sample "$TEST_PREFIX" 2> /dev/null && return 1
+    [[ ! -e bin/sample ]]
+}
+
+unittest::case::program-does-not-replace-other-files() {
+    bpmTest::write modules/sample/bin/ls "#!/bin/sh"
+    bpmTest::write bin/ls "original"
+    parseIni $'[install]\nls=bin/ls'
+    bpm::linkPrograms modules bin sample "$TEST_PREFIX" 2> /dev/null && return 1
+    [[ "$(cat bin/ls)" == original ]]
+}
+
+unittest::case::program-does-not-replace-symlinks() {
+    bpmTest::write modules/sample/bin/sample "#!/bin/sh"
+    bpmTest::write target "original"
+    mkdir bin
+    ln -s ../target bin/sample
+    parseIni $'[install]\nsample=bin/sample'
+    bpm::linkPrograms modules bin sample "$TEST_PREFIX" 2> /dev/null && return 1
+    [[ "$(cat target)" == original ]]
+}
+
+unittest::case::program-replaces-its-own-wrapper() {
+    bpmTest::write modules/sample/bin/sample $'#!/usr/bin/env bash\necho "new"'
+    chmod 755 modules/sample/bin/sample
+    bpmTest::write bin/sample $'#!/usr/bin/env bash\n# Generated command file for bpm\necho "old"'
+    parseIni $'[install]\nsample=bin/sample'
+    bpm::linkPrograms modules bin sample "$TEST_PREFIX" || return 1
+    [[ "$(bin/sample)" == new ]]
+}
+
+unittest::case::nesting-moves-single-folder-up() {
+    mkdir -p pkg/inner/sub
+    touch pkg/inner/file pkg/inner/.hidden
+    bpm::fixPackageNesting pkg || return 1
+    [[ -f pkg/file && -f pkg/.hidden && -d pkg/sub && ! -e pkg/inner ]]
+}
+
+unittest::case::nesting-leaves-multiple-entries() {
+    mkdir -p pkg/inner
+    touch pkg/file
+    bpm::fixPackageNesting pkg || return 1
+    [[ -d pkg/inner && -f pkg/file ]]
+}
+
+unittest::case::nesting-ignores-symlink-to-folder() {
+    mkdir -p pkg outside
+    touch outside/file
+    ln -s ../outside pkg/link
+    bpm::fixPackageNesting pkg || return 1
+
+    # The package folder must still be a real folder.
+    [[ -d pkg && ! -L pkg && -L pkg/link ]]
+}
+
+unittest::case::nesting-requires-a-folder() {
+    bpm::fixPackageNesting does-not-exist 2> /dev/null && return 1
+    touch file
+    ! bpm::fixPackageNesting file 2> /dev/null
+}
+
+unittest::case::expand-removes-setuid-bits() {
+    local perms
+
+    mkdir -p src dest
+    touch src/program
+    chmod 6755 src/program
+    tar cf dest/archive.tar -C src program
+    bpm::expandArchive dest archive.tar || return 1
+    perms=$(ls -l dest/program)
+    [[ "$perms" == -rwxr-xr-x* ]]
+}
+
+unittest::case::expand-zip() {
+    if ! hash zip &> /dev/null || ! hash unzip &> /dev/null; then
+        # Nothing to test without zip tools.
+        return 0
+    fi
+
+    mkdir -p src dest
+    echo "zipped" > src/file
+    (cd src && zip -q ../dest/archive.zip file) || return 1
+    bpm::expandArchive dest archive.zip || return 1
+    [[ "$(cat dest/file)" == zipped ]]
+}
+
+unittest::case::expand-unknown-format() {
+    local result
+
+    mkdir dest
+    echo "not an archive" > dest/archive
+    strict::run result bpm::expandArchive dest archive
+    [[ "$result" == 1 ]]
+}
+
+unittest::case::expand-missing-folder() {
+    local result
+
+    strict::run result bpm::expandArchive does-not-exist archive 2> /dev/null
+    [[ "$result" == 2 ]]
+}

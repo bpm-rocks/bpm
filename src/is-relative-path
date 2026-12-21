@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# Determines if a path from a package's `bpm.ini` stays inside the package.
+# The path must be relative and must not contain a `..` component.
+#
+# $1 - Path to check.
+#
+# Examples
+#
+#   bpm::isRelativePath "lib/libfoo"   # true
+#   bpm::isRelativePath "/etc/passwd"  # false
+#   bpm::isRelativePath "../other/x"   # false
+#
+# Returns true (0) when the path is safe to use, 1 otherwise.
+bpm::isRelativePath() {
+    case "/${1-}/" in
+        //* | */../*)
+            return 1
+            ;;
+    esac
+}

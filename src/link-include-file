@@ -5,9 +5,11 @@
 # $2 - Package name.
 # $3 - INI prefix.
 #
-# Returns nothing.
+# Returns true (0) on success or when the package has no include file.
+# Returns 1 when the include file is outside the package, does not exist,
+# or the wrapper can not be written.
 bpm::linkIncludeFile() {
-    local include
+    local include quoted
 
     ini::get include "$3" package include
 
@@ -17,6 +19,12 @@ bpm::linkIncludeFile() {
         return 0
     fi
 
+    if ! bpm::isRelativePath "$include"; then
+        log::error "Library wants to include $include but it is outside of the package."
+
+        return 1
+    fi
+
     if [[ ! -f "$1/$2/$include" ]]; then
         log::error "Library wants to include $include but file does not exist."
 
@@ -24,15 +32,19 @@ bpm::linkIncludeFile() {
     fi
 
     if [[ ! -d "$1/.include" ]]; then
-        mkdir "$1/.include"
+        mkdir "$1/.include" || return 1
     fi
 
+    # The file name comes from the package. Quote it so it can not break out
+    # of the generated script. The package name was already checked by
+    # bpm::isPackageName.
+    printf -v quoted '%q' "./$include"
     log::debug "Writing wrapper .include/$2 -> $2/$include"
-    cat > "$1/.include/$2" <<EOF
+    cat > "$1/.include/$2" <<EOF || return 1
 #!/usr/bin/env bash
 # Generated include file for bpm
 pushd "\${BASH_SOURCE[0]%/*}/../$2" &>/dev/null
-. "./$include"
+. $quoted
 popd &> /dev/null
 EOF
 }

@@ -6,10 +6,13 @@
 # Starting at the current script's folder, this scans all parent folders
 # for a `bpm` directory that contains the include file for the
 # library. If that fails to find a hit, then the user's installed libraries
-# and system installed libraries are checked.
+# and system installed libraries are checked. System libraries are looked up
+# in `$BPM_GLOBAL_PATH` and then in `/usr/lib/bpm`, which is where
+# `bpm install --global` puts them.
 #
 # Returns true (0) if the library loaded successfully. Returns 1 when unable
-# to locate the library or when the library doesn't `source` without errors.
+# to locate the library, when the library doesn't `source` without errors, or
+# when the name has characters other than letters, numbers, `_` and `-`.
 # Returns 2 if no module name is specified.
 bpm::include() {
     local cachedVarName dir oldPwd
@@ -18,6 +21,13 @@ bpm::include() {
         echo "No module name specified." >&2
 
         return 2
+    fi
+
+    # The name becomes part of a variable name and of file paths.
+    if [[ "$1" == *[!a-zA-Z0-9_-]* ]]; then
+        echo "Invalid module name: $1" >&2
+
+        return 1
     fi
 
     cachedVarName="bpm_include_$1"
@@ -46,9 +56,9 @@ bpm::include() {
     # the alternative: `dir="$(cd "$dir"; pwd)"`
     # Please pay special attention to the extra slash at the end of $dir.
     oldPwd=$PWD
-    cd "$dir"
+    cd "$dir" || return 1
     dir="$PWD/"
-    cd "$oldPwd"
+    cd "$oldPwd" || return 1
 
     # Scan every folder and their parents until we're at the root.
     # This loop is a bit weird because we started with an extra slash added
@@ -67,6 +77,9 @@ bpm::include() {
     # Could use ${BASH_SOURCE[0]} for the location of bpm if we want to use
     # a relative path.
     bpm::includeAttempt "$cachedVarName" "$BPM_GLOBAL_PATH/.include/$1" && return 0
+
+    # Check where `bpm install --global` puts libraries.
+    bpm::includeAttempt "$cachedVarName" "${BPM_GLOBAL_INSTALL_PATH:-/usr/lib/bpm}/.include/$1" && return 0
 
     echo "BPM include not found: $1" >&2
 

@@ -16,11 +16,9 @@ Here's a short example that shows several features. Each INI file section is exp
     assign=*
 
     [devDependencies]
-    embed-docs=*
     unittest=*
 
     [scripts]
-    readme=embed-docs README.md libsample
     test=unittest test/*.test
 
     [install]
@@ -32,19 +30,29 @@ Section names and keys are not case sensitive, thus `[devDependencies]` is the s
 `[package]`
 -----------
 
+Information about the package. `include` is the file, relative to the package, that `bpm::include` loads. It must stay inside the package: absolute paths and `..` are refused.
+
 
 `[dependencies]`
 ----------------
+
+Packages this one needs. They are installed along with this package. The key is the package name: letters, numbers, `_`, `.` and `-`, not starting with `.`. The value says where to get it: `*` for the [registry](https://github.com/bpm-rocks/registry), a local folder, a local archive or the URL of an archive.
 
 
 `[devDependencies]`
 -------------------
 
+Packages needed to work on this one, such as a test framework. They are installed by `bpm install` in this package's folder, but not when this package is installed as a dependency of another.
+
 
 `[scripts]`
 -----------
 
+Commands that `bpm run NAME` runs from the folder with the `bpm.ini` file. Extra arguments to `bpm run` are added to the end of the command.
 
-`[bin]`
--------
+
+`[install]`
+-----------
+
+Programs to install. The value is the file, relative to the package, and a wrapper with the same file name is written to the program folder (`bpm-modules/.bin/`, `~/.bpm/.bin/` or `/usr/bin/`). The file must stay inside the package, and an existing file that `bpm` did not create is not replaced.
 

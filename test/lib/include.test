@@ -1,4 +1,8 @@
 #!/usr/bin/env bash
+# bpm, the set up and the fixtures are found at run time. unittest calls the
+# test cases, and the tests replace functions with stubs (SC2317 is the older
+# ShellCheck name of SC2329).
+# shellcheck disable=SC1091,SC2317,SC2329
 . bpm
 bpm::include unittest
 unittest::run
@@ -9,7 +13,7 @@ unittest::setup() {
     bpm::include strict
 
     # Go to our fake setup
-    cd include
+    cd include || return 1
 
     # Pretend the user's home directory is here
     export HOME="$PWD/user"
@@ -18,13 +22,15 @@ unittest::setup() {
     export BPM_GLOBAL_PATH="$PWD/global"
 
     # Change our working directory
-    cd working
+    cd working || return 1
 }
 
 unittest::case::module-gets-marked-as-loaded() {
     declare bpm_include_testmodule
 
-    [[ -z "${bpm_include_testmodule+z}" ]] || return 1
+    # Bash 3.2 sets a declared variable to an empty string, so check that it
+    # is empty instead of unset.
+    [[ -z "${bpm_include_testmodule-}" ]] || return 1
     bpm::include testmodule
     [[ -n "${bpm_include_testmodule-}" ]]
 }
@@ -57,4 +63,31 @@ unittest::case::find-in-parent-of-working-dir() {
 
 unittest::case::find-in-user-dir() {
     bpm::include user-lib
+}
+
+unittest::case::find-in-global-dir() {
+    declare bpm_include_testmodule
+
+    bpm::include testmodule || return 1
+    [[ "$bpm_include_testmodule" == "$BPM_GLOBAL_PATH/.include/testmodule" ]]
+}
+
+unittest::case::find-in-global-install-dir() {
+    # "bpm install --global" puts libraries in a different folder than
+    # $BPM_GLOBAL_PATH.
+    export BPM_GLOBAL_PATH="$PWD/does-not-exist"
+    export BPM_GLOBAL_INSTALL_PATH="$PWD/../global"
+    bpm::include testmodule
+}
+
+unittest::case::rejects-invalid-names() {
+    local name result
+
+    # shellcheck disable=SC2016
+    for name in 'x[$(touch pwned)]' "../x" "a b" "a.b"; do
+        strict::run result bpm::include "$name" 2> /dev/null
+        [[ "$result" == 1 ]] || return 1
+    done
+
+    [[ ! -e pwned ]]
 }

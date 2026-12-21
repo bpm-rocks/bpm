@@ -1,0 +1,125 @@
+#!/usr/bin/env bash
+# bpm, the set up and the fixtures are found at run time. unittest calls the
+# test cases, and the tests replace functions with stubs (SC2317 is the older
+# ShellCheck name of SC2329).
+# shellcheck disable=SC1091,SC2317,SC2329
+. bpm
+bpm::include unittest
+unittest::run
+
+unittest::setup() {
+    . ../setup ../..
+    BPM_INSTALL_LIST=()
+
+    # Record what would be installed instead of installing it.
+    INSTALLED=()
+    bpm::installPackage() {
+        INSTALLED[${#INSTALLED[@]}]="$1|$2|$3|$4"
+
+        [[ "$3" != [Ff][Aa][Ii][Ll]* ]]
+    }
+}
+
+unittest::teardown() {
+    bpmTest::teardown
+}
+
+unittest::case::add-to-install-list() {
+    bpm::addToInstallList one "*" || return 1
+    bpm::addToInstallList two "1.0" || return 1
+    [[ "${#BPM_INSTALL_LIST[@]}" == 2 ]] || return 1
+    [[ "${BPM_INSTALL_LIST[0]}" == one && "${BPM_INSTALL_LIST[1]}" == two ]]
+}
+
+unittest::case::add-to-install-list-does-not-duplicate() {
+    bpm::addToInstallList one "*" || return 1
+    bpm::addToInstallList one "*" || return 1
+    [[ "${#BPM_INSTALL_LIST[@]}" == 1 ]]
+}
+
+unittest::case::add-to-install-list-version-conflict() {
+    bpm::addToInstallList one "*" || return 1
+    bpm::addToInstallList one "../one" 2> /dev/null && return 1
+    [[ "${#BPM_INSTALL_LIST[@]}" == 1 ]]
+}
+
+unittest::case::packages-from-ini() {
+    bpmTest::write bpm.ini $'[dependencies]\none=*\ntwo=../two\n[devDependencies]\nthree=*'
+    bpm::packagesFromIni "$PWD/bpm.ini" dependencies || return 1
+    [[ "${#BPM_INSTALL_LIST[@]}" == 2 ]] || return 1
+    bpm::packagesFromIni "$PWD/bpm.ini" devDependencies || return 1
+    [[ "${#BPM_INSTALL_LIST[@]}" == 3 ]]
+}
+
+unittest::case::install-from-ini() {
+    local dir
+
+    mkdir "project dir"
+    bpmTest::write "project dir/bpm.ini" $'[dependencies]\none=*\n[devDependencies]\ntwo=../two'
+    mkdir "project dir/sub dir"
+    cd "project dir/sub dir" || return 1
+    bpm::install > /dev/null || return 1
+    dir="$TEST_TMP/project dir/bpm-modules"
+    [[ "${#INSTALLED[@]}" == 2 ]] || return 1
+    [[ "${INSTALLED[0]}" == "$dir|$dir/.bin|ONE|*" ]] || return 1
+    [[ "${INSTALLED[1]}" == "$dir|$dir/.bin|TWO|../two" ]]
+}
+
+unittest::case::install-without-ini-or-package() {
+    bpm::install 2> /dev/null && return 1
+    [[ "${#INSTALLED[@]}" == 0 ]]
+}
+
+unittest::case::install-one-package-into-home() {
+    bpm::install sample > /dev/null || return 1
+    [[ "${INSTALLED[*]}" == "$HOME/.bpm|$HOME/.bpm/.bin|sample|*" ]]
+}
+
+unittest::case::install-one-package-with-version() {
+    bpm::install sample ../sample > /dev/null || return 1
+    [[ "${INSTALLED[*]}" == "$HOME/.bpm|$HOME/.bpm/.bin|sample|../sample" ]]
+}
+
+unittest::case::install-one-package-into-project() {
+    bpmTest::write bpm.ini "[dependencies]"
+    bpm::install sample > /dev/null || return 1
+    [[ "${INSTALLED[*]}" == "$TEST_TMP/bpm-modules|$TEST_TMP/bpm-modules/.bin|sample|*" ]]
+}
+
+unittest::case::install-unknown-option() {
+    bpm::install --nope 2> /dev/null && return 1
+    [[ "${#INSTALLED[@]}" == 0 ]]
+}
+
+unittest::case::install-global-without-package() {
+    bpm::install --global 2> /dev/null && return 1
+    [[ "${#INSTALLED[@]}" == 0 ]]
+}
+
+unittest::case::install-failure-is-reported() {
+    bpm::install fail-me > /dev/null 2>&1 && return 1
+    [[ "${#INSTALLED[@]}" == 1 ]]
+}
+
+unittest::case::install-continues-after-a-failure() {
+    bpmTest::write bpm.ini $'[dependencies]\nfail-me=*\nworks=*'
+
+    # The result is the result of the last package. This keeps "bpm install"
+    # working in projects that list a missing devDependency.
+    bpm::install > /dev/null 2>&1 || return 1
+
+    # Both were attempted.
+    [[ "${#INSTALLED[@]}" == 2 ]]
+}
+
+unittest::case::install-last-package-failure-is-reported() {
+    bpmTest::write bpm.ini $'[dependencies]\nworks=*\nfail-me=*'
+    bpm::install > /dev/null 2>&1 && return 1
+    [[ "${#INSTALLED[@]}" == 2 ]]
+}
+
+unittest::case::install-version-conflict() {
+    bpmTest::write bpm.ini $'[dependencies]\none=*\n[devDependencies]\none=../one'
+    bpm::install > /dev/null 2>&1 && return 1
+    [[ "${#INSTALLED[@]}" == 0 ]]
+}
