@@ -36,9 +36,9 @@
 #     source: https://github.com/bpm-rocks/ini/archive/refs/tags/2.1.0.tar.gz
 #     sha256: 44b82ae36e8261ca4200e563d5943698d7cf6e19c9b23eda837973a46f709eaf
 #
-#   log 2.0.0
-#     source: https://github.com/bpm-rocks/log/archive/refs/tags/2.0.0.tar.gz
-#     sha256: 6518acff43418c1c443fee72367a749a30789be980ef8abc0113cf972e64da32
+#   log 2.0.1
+#     source: https://github.com/bpm-rocks/log/archive/refs/tags/2.0.1.tar.gz
+#     sha256: 7102f9875caa52ec4fc666853479165cf3652a026c515d69426e1d34b213b283
 #
 #   path 2.0.0
 #     source: https://github.com/bpm-rocks/path/archive/refs/tags/2.0.0.tar.gz
@@ -2986,7 +2986,7 @@ ini::toString() {
 
 # --- bpm bundle: end of bundled libraries ---
 
-# --- bpm bundle: log 2.0.0, liblog ---
+# --- bpm bundle: log 2.0.1, liblog ---
 #!/usr/bin/env bash
 # Logging functions. This file only defines functions; it needs the array and
 # string libraries, which are listed in bpm.ini. `bpm::include log` and
