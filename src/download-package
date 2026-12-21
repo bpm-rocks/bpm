@@ -6,7 +6,10 @@
 # $1 - Library directory for installation.
 # $2 - Package name.
 # $3 - Package version specifier: a version range for the registry (see
-#      `bpm::isVersionRange`), a folder, an archive file or a URL.
+#      `bpm::isVersionRange`), a folder, an archive file, a GitHub
+#      repository (`github:USER/REPO[@REF]`, see
+#      `bpm::downloadPackageFromGithub`) or a URL. Folders and files are
+#      checked before `github:`, so an existing path is always a path.
 #
 # Returns true (0) on success. Returns 1 if there was any problem that's
 # a file system level (can't make a directory, can't copy a file). Returns
@@ -22,12 +25,19 @@ bpm::downloadPackage() {
         bpm::downloadPackageFromDirectory "$1" "$2" "$3"
     elif [[ -f "$3" ]]; then
         bpm::downloadPackageFromFile "$1" "$2" "$3"
+    elif [[ "$3" == github:* ]]; then
+        bpm::downloadPackageFromGithub "$1" "$2" "$3"
     elif [[ "$3" == *://* ]]; then
         bpm::downloadPackageFromHttp "$1" "$2" "$3"
     else
         bpm::publicUrl publicUrl "$3"
         log::error "Unable to download package $2: $publicUrl"
         log::error "No known method of download."
+
+        # USER/REPO is a folder here. It may have been meant for GitHub.
+        if [[ "$3" == [!./~]*/* && "$3" != */*/* && "$3" != *:* ]]; then
+            log::error "For a GitHub repository, write github:$3"
+        fi
 
         return 2
     fi

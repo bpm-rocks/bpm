@@ -1,9 +1,13 @@
 #!/usr/bin/env bash
 # Installs a package or set of packages.
 #
-# $1 - Package specificiation. Optional. When not assigned a value, will
-#      search for a `bpm.ini` file and install everything listed under the
-#      `[dependencies]` and `[devDependencies]` sections.
+# $1 - Package name. Optional. When not assigned a value, will search for a
+#      `bpm.ini` file and install everything listed under the
+#      `[dependencies]` and `[devDependencies]` sections. `USER/REPO`,
+#      `USER/REPO@REF` or `github:USER/REPO[@REF]` installs a GitHub
+#      repository, named after REPO (see `bpm::downloadPackageFromGithub`).
+# $2 - Version specifier. Optional, defaults to `*`. Not allowed with a
+#      GitHub repository in $1.
 #
 # Determines the install location. This is passed on to other commands so they
 # install further dependencies into the same location. `$binDir` is where
@@ -35,7 +39,7 @@
 # packages are still installed when one fails, and each failure is reported
 # on stderr with the name of the package.
 bpm::install() {
-    local binDir failed iniData iniFile iniPrefix libDir package result userInstall versionVar
+    local binDir failed githubRef githubRepo githubUser iniData iniFile iniPrefix libDir package result userInstall versionVar
 
     BPM_INSTALL_LIST=()
     userInstall=false
@@ -91,8 +95,28 @@ bpm::install() {
             return 1
         fi
 
-        log::debug "Install is using a package name: $1"
-        bpm::addToInstallList "$1" "${2:-*}"
+        # A package name has no "/", so USER/REPO is a GitHub repository,
+        # as in bpkg. The package is named after the repository.
+        if [[ "$1" == */* || "$1" == github:* ]]; then
+            if ! bpm::parseGithubSpec "github:${1#github:}"; then
+                log::error "Invalid GitHub repository: $1"
+                log::error "Use USER/REPO or USER/REPO@REF. To install a folder, use: bpm install NAME FOLDER"
+
+                return 1
+            fi
+
+            if [[ -n "${2-}" ]]; then
+                log::error "A GitHub repository can not be given a VERSION. Use $githubUser/$githubRepo@RANGE, or: bpm install NAME github:$githubUser/$githubRepo@RANGE"
+
+                return 1
+            fi
+
+            log::debug "Install is using a GitHub repository: $1"
+            bpm::addToInstallList "$githubRepo" "github:${1#github:}"
+        else
+            log::debug "Install is using a package name: $1"
+            bpm::addToInstallList "$1" "${2:-*}"
+        fi
     fi
 
     # Now install everything. Keep going when one package fails so the

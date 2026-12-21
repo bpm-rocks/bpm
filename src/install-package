@@ -38,7 +38,9 @@
 #   include file, so `bpm::include` can not load it.
 #
 # When the package is already installed it is not changed. If the version
-# specifier is a range that the installed version is not in, this warns.
+# specifier is a range, or a GitHub repository with a range
+# (`github:USER/REPO@^1.0.0`), that the installed version is not in, this
+# warns.
 #
 # The dependencies are installed before the include file and the programs
 # are set up. When anything fails, the package is removed again, with its
@@ -51,7 +53,7 @@
 # version of bpm, if its include file or programs can not be set up, or if a
 # dependency fails to install.
 bpm::installPackage() {
-    local dependency dependencies installed package packagePrefix publicSpec result version
+    local dependency dependencies githubRef githubRepo githubUser installed package packagePrefix publicSpec range result version
 
     # All packages are in lowercase. INI reading might return them in any
     # capitalization.
@@ -70,9 +72,15 @@ bpm::installPackage() {
     if [[ -d "$1/$package" ]]; then
         log::debug "Package already installed: $package"
         bpm::bundleIniValue installed "$1/$package" package version
+        range=$4
 
-        if [[ -n "$installed" ]] && bpm::isVersionRange "$4" && ! semver::satisfies "$installed" "${4:-*}" 2> /dev/null; then
-            log::warn "$package $installed is already installed and is not in the range $4. Remove $1/$package and install again to change it."
+        # github:USER/REPO@RANGE is checked against RANGE.
+        if bpm::parseGithubSpec "$4"; then
+            range=$githubRef
+        fi
+
+        if [[ -n "$installed" ]] && bpm::isVersionRange "$range" && ! semver::satisfies "$installed" "${range:-*}" 2> /dev/null; then
+            log::warn "$package $installed is already installed and is not in the range $range. Remove $1/$package and install again to change it."
         fi
 
         return 0

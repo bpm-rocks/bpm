@@ -145,7 +145,7 @@ unittest::case::help() {
     local output
 
     output=$(bpm::help) || return 1
-    [[ "$output" == *"install [OPTIONS] [PACKAGE [VERSION]]"* ]]
+    [[ "$output" == *"install [OPTIONS] [PACKAGE [VERSION] | USER/REPO[@REF]]"* ]]
 }
 
 unittest::case::help-unknown-topic() {

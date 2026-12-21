@@ -201,3 +201,40 @@ unittest::case::install-project-needing-other-bpm-is-refused() {
     bpmTest::write bpm.ini $'[package]\nbpm=>=2.0.0 <3.0.0\n[dependencies]\none=*'
     bpm::install > /dev/null
 }
+
+unittest::case::install-github-repository() {
+    local dir spec
+
+    dir="$HOME/.bpm"
+
+    for spec in fidian/Ansi github:fidian/Ansi; do
+        INSTALLED=()
+        BPM_INSTALL_LIST=()
+        bpm::install "$spec" > /dev/null || return 1
+        [[ "${INSTALLED[*]}" == "$dir|$dir/.bin|Ansi|github:fidian/Ansi" ]] || return 1
+    done
+
+    INSTALLED=()
+    BPM_INSTALL_LIST=()
+    bpm::install "fidian/ansi@>=4.1 <5" > /dev/null || return 1
+    [[ "${INSTALLED[*]}" == "$dir|$dir/.bin|ansi|github:fidian/ansi@>=4.1 <5" ]] || return 1
+
+    # A name with a GitHub repository as its version.
+    INSTALLED=()
+    BPM_INSTALL_LIST=()
+    bpm::install colors github:fidian/ansi@develop > /dev/null || return 1
+    [[ "${INSTALLED[*]}" == "$dir|$dir/.bin|colors|github:fidian/ansi@develop" ]]
+}
+
+unittest::case::install-github-repository-errors() {
+    local output spec
+
+    for spec in ./lib ../lib /tmp/lib a/b/c "fidian/ansi@\$(x)" github:fidian; do
+        output=$(bpm::install "$spec" 2>&1) && return 1
+        [[ "$output" == *"Invalid GitHub repository: $spec"* ]] || return 1
+    done
+
+    output=$(bpm::install fidian/ansi ^4.0.0 2>&1) && return 1
+    [[ "$output" == *"A GitHub repository can not be given a VERSION. Use fidian/ansi@RANGE, or: bpm install NAME github:fidian/ansi@RANGE"* ]] || return 1
+    [[ "${#INSTALLED[@]}" == 0 ]]
+}

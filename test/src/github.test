@@ -1,0 +1,432 @@
+#!/usr/bin/env bash
+# bpm, the set up and the fixtures are found at run time. unittest calls the
+# test cases, and the tests replace functions with stubs (SC2317 is the older
+# ShellCheck name of SC2329).
+# shellcheck disable=SC1091,SC2317,SC2329
+. bpm
+bpm::include unittest
+unittest::run
+
+unittest::setup() {
+    . ../setup ../..
+    export BPM_GITHUB_URL="file://$PWD/gh"
+    REFS=""
+
+    # No network: list the refs in $REFS and remember the URL that was
+    # asked for.
+    bpm::gitLsRemote() {
+        echo "$1" > "$TEST_TMP/ls-remote-url"
+        printf '%s' "$REFS"
+    }
+}
+
+unittest::teardown() {
+    bpmTest::teardown
+}
+
+# Adds a line to $REFS, as git ls-remote writes it.
+#
+# $1 - Commit.
+# $2 - Ref.
+addRef() {
+    REFS="$REFS$1"$'\t'"$2"$'\n'
+}
+
+# Makes the archive that GitHub would serve for a tag or commit of
+# fidian/sample, in the folder $BPM_GITHUB_URL points at.
+#
+# $1 - Path after "archive/", without ".tar.gz", such as "refs/tags/1.0.0".
+# $2 - Version in the package's bpm.ini.
+makeArchive() {
+    local top
+
+    top="sample-${1##*/}"
+    rm -rf build
+    bpmTest::write "build/$top/bpm.ini" $'[package]\nname=sample\nversion='"$2"$'\ninclude=libsample'
+    bpmTest::write "build/$top/libsample" "SAMPLE_VERSION=$2"
+    mkdir -p "$(dirname "gh/fidian/sample/archive/$1")"
+    tar czf "gh/fidian/sample/archive/$1.tar.gz" -C build "$top"
+}
+
+# A repository with version tags (one with a "v"), a prerelease, a tag that
+# is not a version, two branches and a tag object (the "^{}" line).
+makeTaggedRepo() {
+    addRef 1111111111111111111111111111111111111111 HEAD
+    addRef 1111111111111111111111111111111111111111 refs/heads/master
+    addRef 2222222222222222222222222222222222222222 refs/heads/develop
+    addRef 3333333333333333333333333333333333333333 refs/pull/1/head
+    addRef aaaa000000000000000000000000000000000000 refs/tags/1.0.0
+    addRef bbbb000000000000000000000000000000000000 refs/tags/1.4.0
+    addRef cccc000000000000000000000000000000000000 refs/tags/v1.5.0
+    addRef cccc111111111111111111111111111111111111 'refs/tags/v1.5.0^{}'
+    addRef dddd000000000000000000000000000000000000 refs/tags/2.0.0
+    addRef eeee000000000000000000000000000000000000 refs/tags/3.0.0-beta
+    addRef ffff000000000000000000000000000000000000 refs/tags/stable
+
+    for tag in 1.0.0 1.4.0 v1.5.0 2.0.0 3.0.0-beta stable; do
+        makeArchive "refs/tags/$tag" "${tag#v}"
+    done
+
+    makeArchive 1111111111111111111111111111111111111111 9.9.9-master
+    makeArchive 2222222222222222222222222222222222222222 9.9.9-develop
+    makeArchive abcdef1 9.9.9-commit
+}
+
+# Checks what was installed into modules/sample.
+#
+# $1 - Expected version in bpm.ini.
+# $2 - Expected spec in .bpm-source.
+# $3 - Expected URL path after "archive/" in .bpm-source.
+# $4 - Expected version in .bpm-source, may be empty.
+checkInstalled() {
+    local value
+
+    bpm::bundleIniValue value modules/sample package version
+    [[ "$value" == "$1" ]] || return 1
+    bpm::readSourceRecord value modules/sample spec
+    [[ "$value" == "$2" ]] || return 1
+    bpm::readSourceRecord value modules/sample url
+    [[ "$value" == "file://$TEST_TMP/gh/fidian/sample/archive/$3.tar.gz" ]] || return 1
+    bpm::readSourceRecord value modules/sample version
+    [[ "$value" == "$4" ]] || return 1
+    bpm::readSourceRecord value modules/sample sha256
+
+    # A checksum is recorded when a tool for it exists.
+    if bpm::sha256 /dev/null > /dev/null 2>&1; then
+        [[ -n "$value" ]] || return 1
+    fi
+
+    [[ "$(cat "$TEST_TMP/ls-remote-url")" == "file://$TEST_TMP/gh/fidian/sample" ]]
+}
+
+unittest::case::parse-valid-specs() {
+    local githubRef githubRepo githubUser spec
+
+    bpm::parseGithubSpec github:fidian/ansi || return 1
+    [[ "$githubUser|$githubRepo|$githubRef" == "fidian|ansi|" ]] || return 1
+    bpm::parseGithubSpec "github:bpm-rocks/my_lib.sh@>=1.2 <2 || ^3.0.0-beta.1" || return 1
+    [[ "$githubUser|$githubRepo|$githubRef" == "bpm-rocks|my_lib.sh|>=1.2 <2 || ^3.0.0-beta.1" ]] || return 1
+    bpm::parseGithubSpec "github:A1/B@release/1.x" || return 1
+    [[ "$githubUser|$githubRepo|$githubRef" == "A1|B|release/1.x" ]] || return 1
+
+    for spec in "github:a/b@*" "github:a/b@" "github:a/b@v1.2.3+build" "github:a/b@~1.2" "github:a/.b"; do
+        bpm::parseGithubSpec "$spec" || return 1
+    done
+}
+
+unittest::case::parse-rejects-other-specs() {
+    local githubRef githubRepo githubUser spec status
+
+    for spec in "" "*" "^1.0.0" "fidian/ansi" "./github:a/b" "https://github.com/a/b" "GITHUB:a/b"; do
+        status=0
+        bpm::parseGithubSpec "$spec" || status=$?
+        [[ "$status" == 1 ]] || return 1
+    done
+}
+
+unittest::case::parse-rejects-unsafe-specs() {
+    local githubRef githubRepo githubUser spec status
+
+    for spec in "github:" "github:a" "github:a/" "github:/b" "github:-a/b" "github:a_b/c" \
+        "github:a/b/c" "github:a/.." "github:a/." "github:a b/c" "github:a/b c" \
+        'github:a/b@$(touch x)' 'github:a/b@`touch x`' "github:a/b@x;touch x" \
+        "github:a/b@1..2" "github:a/b@../../x" "github:a/b@x?y" "github:a/b@x#y" \
+        "github:a/b@x%2e" "github:a/b@x"$'\n'"y" "github:a/b@x\\y" "github:a/b@x'y" \
+        "github:a:b/c" "github:a/b@c@d" "github:a/b:c" "github:é/b" "github:a/bé"; do
+        status=0
+        bpm::parseGithubSpec "$spec" || status=$?
+
+        if [[ "$status" != 2 ]]; then
+            echo "Accepted: $spec" >&2
+
+            return 1
+        fi
+    done
+
+    [[ ! -e x ]]
+}
+
+unittest::case::default-installs-the-highest-version-tag() {
+    makeTaggedRepo
+    bpm::downloadPackage modules sample github:fidian/sample || return 1
+    checkInstalled 2.0.0 github:fidian/sample refs/tags/2.0.0 2.0.0 || return 1
+    [[ ! -e modules/sample/.bpm-archive ]]
+}
+
+unittest::case::star-is-the-default() {
+    makeTaggedRepo
+    bpm::downloadPackage modules sample "github:fidian/sample@*" || return 1
+    checkInstalled 2.0.0 "github:fidian/sample@*" refs/tags/2.0.0 2.0.0
+}
+
+unittest::case::range-installs-the-highest-tag-in-range() {
+    makeTaggedRepo
+    bpm::downloadPackage modules sample "github:fidian/sample@^1.0.0" || return 1
+
+    # The tag has a "v"; the recorded version does not.
+    checkInstalled 1.5.0 "github:fidian/sample@^1.0.0" refs/tags/v1.5.0 1.5.0 || return 1
+    rm -rf modules
+    bpm::downloadPackage modules sample "github:fidian/sample@>=1 <1.5" || return 1
+    checkInstalled 1.4.0 "github:fidian/sample@>=1 <1.5" refs/tags/1.4.0 1.4.0
+}
+
+unittest::case::prerelease-only-when-named() {
+    makeTaggedRepo
+    bpm::downloadPackage modules sample "github:fidian/sample@^3.0.0-beta" || return 1
+    checkInstalled 3.0.0-beta "github:fidian/sample@^3.0.0-beta" refs/tags/3.0.0-beta 3.0.0-beta
+}
+
+unittest::case::tag-name-installs-that-tag() {
+    makeTaggedRepo
+    bpm::downloadPackage modules sample github:fidian/sample@stable || return 1
+    checkInstalled stable github:fidian/sample@stable refs/tags/stable "" || return 1
+    rm -rf modules
+    bpm::downloadPackage modules sample github:fidian/sample@v1.5.0 || return 1
+    checkInstalled 1.5.0 github:fidian/sample@v1.5.0 refs/tags/v1.5.0 1.5.0
+}
+
+unittest::case::branch-installs-its-latest-commit() {
+    makeTaggedRepo
+    bpm::downloadPackage modules sample github:fidian/sample@develop || return 1
+    checkInstalled 9.9.9-develop github:fidian/sample@develop 2222222222222222222222222222222222222222 ""
+}
+
+unittest::case::commit-installs-that-commit() {
+    makeTaggedRepo
+    bpm::downloadPackage modules sample github:fidian/sample@abcdef1 || return 1
+    checkInstalled 9.9.9-commit github:fidian/sample@abcdef1 abcdef1 ""
+}
+
+unittest::case::no-version-tags-installs-the-default-branch() {
+    local output
+
+    addRef 1111111111111111111111111111111111111111 HEAD
+    addRef 1111111111111111111111111111111111111111 refs/heads/master
+    addRef ffff000000000000000000000000000000000000 refs/tags/stable
+    makeArchive 1111111111111111111111111111111111111111 9.9.9-master
+    output=$(bpm::downloadPackage modules sample github:fidian/sample 2>&1) || return 1
+    [[ "$output" == *"has no tags that are versions. Installing the latest commit of its default branch, 1111111111111111111111111111111111111111."* ]] || return 1
+    checkInstalled 9.9.9-master github:fidian/sample 1111111111111111111111111111111111111111 ""
+}
+
+unittest::case::empty-repository-fails() {
+    local output status
+
+    status=0
+    output=$(bpm::downloadPackage modules sample github:fidian/sample 2>&1) || status=$?
+    [[ "$status" == 3 ]] || return 1
+    [[ "$output" == *"file://$TEST_TMP/gh/fidian/sample has no tags that are versions and no default branch."* ]]
+}
+
+unittest::case::range-without-a-match-fails() {
+    local output status
+
+    makeTaggedRepo
+    status=0
+    output=$(bpm::downloadPackage modules sample "github:fidian/sample@^4.0.0" 2>&1) || status=$?
+    [[ "$status" == 3 ]] || return 1
+    [[ "$output" == *"No tag of file://$TEST_TMP/gh/fidian/sample is a version in the range ^4.0.0."* ]] || return 1
+    [[ ! -e modules/sample ]]
+}
+
+unittest::case::unknown-ref-fails() {
+    local output status
+
+    makeTaggedRepo
+    status=0
+    output=$(bpm::downloadPackage modules sample "github:fidian/sample@nope" 2>&1) || status=$?
+    [[ "$status" == 3 ]] || return 1
+    [[ "$output" == *"file://$TEST_TMP/gh/fidian/sample has no tag or branch named nope."* ]] || return 1
+    [[ ! -e modules/sample ]]
+}
+
+unittest::case::odd-listing-lines-are-ignored() {
+    local output status
+
+    addRef '../../evil' HEAD
+    addRef 'xyz' refs/tags/1.0.0
+    REFS="${REFS}no tab here"$'\n'
+    status=0
+    output=$(bpm::downloadPackage modules sample github:fidian/sample 2>&1) || status=$?
+    [[ "$status" == 3 ]] || return 1
+    [[ "$output" == *"has no tags that are versions and no default branch."* ]]
+}
+
+unittest::case::listing-failure-fails() {
+    local output status
+
+    bpm::gitLsRemote() {
+        return 128
+    }
+
+    status=0
+    output=$(bpm::downloadPackage modules sample "github:fidian/sample" 2>&1) || status=$?
+    [[ "$status" == 2 ]] || return 1
+    [[ "$output" == *"Unable to list the tags of file://$TEST_TMP/gh/fidian/sample. Check that the repository exists and is public."* ]]
+}
+
+unittest::case::missing-archive-fails() {
+    local output status
+
+    addRef aaaa000000000000000000000000000000000000 refs/tags/1.0.0
+    status=0
+    output=$(bpm::downloadPackage modules sample "github:fidian/sample" 2>&1) || status=$?
+    [[ "$status" == 2 ]] || return 1
+    [[ "$output" == *"Unable to download sample from file://$TEST_TMP/gh/fidian/sample/archive/refs/tags/1.0.0.tar.gz"* ]]
+}
+
+unittest::case::invalid-spec-fails-without-listing() {
+    local output status
+
+    status=0
+    output=$(bpm::downloadPackage modules sample 'github:fidian/sample@$(touch x)' 2>&1) || status=$?
+    [[ "$status" == 3 ]] || return 1
+    [[ "$output" == *"Invalid GitHub repository for sample"* ]] || return 1
+    [[ ! -e "$TEST_TMP/ls-remote-url" && ! -e x ]]
+}
+
+unittest::case::without-git-a-ref-is-downloaded-directly() {
+    local output status
+
+    bpm::gitLsRemote() {
+        return 127
+    }
+
+    makeTaggedRepo
+    bpm::downloadPackage modules sample github:fidian/sample@abcdef1 || return 1
+    bpm::bundleIniValue output modules/sample package version
+    [[ "$output" == 9.9.9-commit ]] || return 1
+
+    # Ranges need the list of tags.
+    for spec in github:fidian/sample "github:fidian/sample@*" "github:fidian/sample@^1.0.0"; do
+        rm -rf modules
+        status=0
+        output=$(bpm::downloadPackage modules sample "$spec" 2>&1) || status=$?
+        [[ "$status" == 2 ]] || return 1
+        [[ "$output" == *"needs git to list its tags"* ]] || return 1
+    done
+}
+
+unittest::case::only-https-and-file-base-urls() {
+    local output status
+
+    BPM_GITHUB_URL=http://user:secret@example.com
+    status=0
+    output=$(bpm::downloadPackage modules sample github:fidian/sample 2>&1) || status=$?
+    [[ "$status" == 3 ]] || return 1
+    [[ "$output" == *"BPM_GITHUB_URL must start with https:// or file://: http://example.com/fidian/sample"* ]] || return 1
+    [[ "$output" != *secret* ]] || return 1
+    [[ ! -e "$TEST_TMP/ls-remote-url" ]]
+}
+
+unittest::case::messages-hide-secrets-in-the-base-url() {
+    local output
+
+    BPM_GITHUB_URL="https://user:secret@example.invalid"
+
+    bpm::gitLsRemote() {
+        return 128
+    }
+
+    output=$(DEBUG=true bpm::installPackage modules modules/.bin sample github:fidian/sample 2>&1) && return 1
+    [[ "$output" == *"Unable to list the tags of https://example.invalid/fidian/sample."* ]] || return 1
+    [[ "$output" != *secret* ]]
+}
+
+unittest::case::existing-path-wins-over-github() {
+    local output
+
+    # A folder that was installable before 2.2.0 still is.
+    bpmTest::write "github:fidian/sample/bpm.ini" $'[package]\nversion=0.0.1-folder'
+    bpm::downloadPackage modules sample github:fidian/sample || return 1
+    bpm::bundleIniValue output modules/sample package version
+    [[ "$output" == 0.0.1-folder && ! -e "$TEST_TMP/ls-remote-url" ]]
+}
+
+unittest::case::user-repo-without-prefix-is-a-path() {
+    local output status
+
+    status=0
+    output=$(bpm::downloadPackage modules sample fidian/sample 2>&1) || status=$?
+    [[ "$status" == 2 ]] || return 1
+    [[ "$output" == *"Unable to download package sample: fidian/sample"* ]] || return 1
+    [[ "$output" == *"For a GitHub repository, write github:fidian/sample"* ]] || return 1
+    [[ ! -e "$TEST_TMP/ls-remote-url" ]] || return 1
+
+    # No hint for things that are clearly paths.
+    output=$(bpm::downloadPackage modules sample ./fidian/sample 2>&1) && return 1
+    [[ "$output" != *"For a GitHub"* ]]
+}
+
+unittest::case::install-package-from-ini-dependency() {
+    makeTaggedRepo
+    bpmTest::write source/bpm.ini $'[package]\nname=app\n[dependencies]\nsample=github:fidian/sample@~1.4.0'
+    bpm::installPackage "$PWD/modules" "$PWD/modules/.bin" app "$PWD/source" > /dev/null || return 1
+    checkInstalled 1.4.0 github:fidian/sample@~1.4.0 refs/tags/1.4.0 1.4.0 || return 1
+
+    # The include file loads the library.
+    unset SAMPLE_VERSION
+    . modules/.include/sample
+    [[ "${SAMPLE_VERSION-}" == 1.4.0 ]]
+}
+
+unittest::case::installed-package-out-of-range-warns() {
+    local output
+
+    makeTaggedRepo
+    bpm::installPackage "$PWD/modules" "$PWD/modules/.bin" sample "github:fidian/sample@^1.0.0" > /dev/null || return 1
+    output=$(bpm::installPackage "$PWD/modules" "$PWD/modules/.bin" sample "github:fidian/sample@^1.0.0" 2>&1) || return 1
+    [[ "$output" != *"not in the range"* ]] || return 1
+    output=$(bpm::installPackage "$PWD/modules" "$PWD/modules/.bin" sample "github:fidian/sample@^2.0.0" 2>&1) || return 1
+    [[ "$output" == *"sample 1.5.0 is already installed and is not in the range ^2.0.0."* ]] || return 1
+
+    # A branch is not a range.
+    output=$(bpm::installPackage "$PWD/modules" "$PWD/modules/.bin" sample "github:fidian/sample@develop" 2>&1) || return 1
+    [[ "$output" != *"not in the range"* ]]
+}
+
+unittest::case::bundle-header-lists-the-archive() {
+    local output
+
+    makeTaggedRepo
+    bpm::installPackage "$PWD/modules" "$PWD/modules/.bin" sample "github:fidian/sample@1.0.0" > /dev/null || return 1
+    output=$(bpm::bundleHeader "$PWD/modules" sample) || return 1
+    [[ "$output" == *"#   sample 1.0.0"$'\n'"#     source: file://$TEST_TMP/gh/fidian/sample/archive/refs/tags/1.0.0.tar.gz"$'\n'"#     sha256: "* ]]
+}
+
+unittest::case::real-git-repository() {
+    local commit
+
+    # Uses git itself when it is installed, with a repository in a folder.
+    hash git &> /dev/null || return 0
+    unset -f bpm::gitLsRemote
+    . ../../src/git-ls-remote
+    mkdir -p gh/fidian
+    (
+        cd gh/fidian || exit 1
+        git init -q sample
+        cd sample || exit 1
+        git config user.email test@example.com
+        git config user.name Test
+        printf '[package]\nversion=1.0.0\n' > bpm.ini
+        git add bpm.ini
+        git commit -q -m one
+        git tag 1.0.0
+        printf '[package]\nversion=1.1.0\n' > bpm.ini
+        git commit -q -a -m two
+        git tag -a -m annotated v1.1.0
+        printf '[package]\nversion=2.0.0-dev\n' > bpm.ini
+        git commit -q -a -m three
+        git branch -q -M main
+        git checkout -q -b feature
+        git checkout -q main
+    ) || return 1
+    makeArchive refs/tags/v1.1.0 1.1.0
+    commit=$(cd gh/fidian/sample && git rev-parse HEAD) || return 1
+    makeArchive "$commit" 2.0.0-dev
+    bpm::downloadPackage modules sample github:fidian/sample || return 1
+    checkInstalled 1.1.0 github:fidian/sample refs/tags/v1.1.0 1.1.0 || return 1
+    rm -rf modules
+    bpm::downloadPackage modules sample github:fidian/sample@feature || return 1
+    checkInstalled 2.0.0-dev github:fidian/sample@feature "$commit" ""
+}

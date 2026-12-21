@@ -1,0 +1,49 @@
+#!/usr/bin/env bash
+# Splits a GitHub version specifier, `github:USER/REPO` or
+# `github:USER/REPO@REF`, into its parts. REF is a version range, a tag, a
+# branch or a commit (see `bpm::downloadPackageFromGithub`).
+#
+# Sets these variables, which the caller should make local: githubUser,
+# githubRepo and githubRef (empty when there is no `@`).
+#
+# The parts become part of URLs, so only these characters are allowed:
+#
+# * USER - Letters, numbers and `-`, starting with a letter or number, as
+#   GitHub allows.
+# * REPO - Letters, numbers, `_`, `.` and `-`, but not `.` or `..`.
+# * REF - Letters, numbers and `.`, `_`, `-`, `/`, `+`, space, `<`, `>`,
+#   `=`, `^`, `~`, `|` and `*`, which covers version ranges, tags and
+#   branches. It must not contain `..`.
+#
+# $1 - Version specifier.
+#
+# Examples
+#
+#   bpm::parseGithubSpec "github:fidian/ansi@^4.0.0"
+#   # githubUser=fidian githubRepo=ansi githubRef=^4.0.0
+#
+# Returns true (0) for a valid GitHub specifier. Returns 1 when the
+# specifier does not start with `github:`. Returns 2 when it does but is not
+# valid.
+bpm::parseGithubSpec() {
+    local alnum=ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789 spec
+
+    spec=${1-}
+    [[ "$spec" == github:* ]] || return 1
+    spec=${spec#github:}
+    githubRef=""
+
+    if [[ "$spec" == *@* ]]; then
+        githubRef=${spec#*@}
+        spec=${spec%%@*}
+    fi
+
+    githubUser=${spec%%/*}
+    githubRepo=${spec#*/}
+
+    [[ "$spec" == */* ]] || return 2
+    [[ "$githubUser" == ["$alnum"]* && "$githubUser" != *[!"$alnum"-]* ]] || return 2
+    [[ -n "$githubRepo" && "$githubRepo" != *[!"$alnum"_.-]* ]] || return 2
+    [[ "$githubRepo" != . && "$githubRepo" != .. ]] || return 2
+    [[ "$githubRef" != *[!"$alnum"._/+\ \<\>=^~\|*-]* && "$githubRef" != *..* ]] || return 2
+}

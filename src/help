@@ -32,13 +32,15 @@ Commands:
     help [TOPIC]
                 Displays this help message, or help about a command.
                 Topics: bundle.
-    install [OPTIONS] [PACKAGE [VERSION]]
+    install [OPTIONS] [PACKAGE [VERSION] | USER/REPO[@REF]]
                 When used without PACKAGE and OPTIONS, this installs the
                 dependencies listed in bpm.ini. Otherwise, installs the
                 specified package. VERSION is a version range for the
                 registry (default *, or ^2.0.0 and the like), a folder, an
-                archive or a URL. Use the option -g or --global to install
-                the packages globally.
+                archive, a URL or github:USER/REPO[@REF]. USER/REPO installs
+                a GitHub repository, named REPO: its highest version tag,
+                or the tag, range, branch or commit REF. Use the option -g
+                or --global to install the packages globally.
     run <SCRIPT> [ARGUMENT [...]]
                 Runs a specified script. When arguments are included, they
                 are passed to the script.

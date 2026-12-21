@@ -1,0 +1,169 @@
+#!/usr/bin/env bash
+# Downloads a package from a GitHub repository, as an archive of a tag or a
+# commit.
+#
+# $1 - Library directory for installation.
+# $2 - Package name.
+# $3 - Version specifier: `github:USER/REPO` or `github:USER/REPO@REF` (see
+#      `bpm::parseGithubSpec`).
+#
+# The repository's tags and branches are listed with `git ls-remote`, which
+# needs no account or API token. REF picks what to install, in this order:
+#
+# 1. Empty or `*`: the highest tag that is a version (`1.2.3` or `v1.2.3`,
+#    prereleases only when named, as in the registry). When no tag is a
+#    version, the latest commit of the default branch.
+# 2. The name of a tag: that tag.
+# 3. A version range (`^1.2.0`, `2.x`, `>=1.2 <2`): the highest tag that is
+#    a version in the range.
+# 4. The name of a branch: the latest commit of that branch.
+# 5. A commit hash, 7 to 40 hexadecimal digits: that commit.
+#
+# Tags are downloaded as `archive/refs/tags/TAG.tar.gz`, branches and
+# commits as `archive/COMMIT.tar.gz`, so the commit that was installed is
+# recorded. Without `git`, a REF that is not empty, `*` or a range is
+# downloaded as `archive/REF.tar.gz` without checking it first.
+#
+# `$BPM_GITHUB_URL` replaces `https://github.com`, for GitHub Enterprise or
+# a `file://` folder in tests. Only `https://` and `file://` are allowed.
+#
+# Records where the package came from with bpm::writeSourceRecord, with the
+# tag's version when a tag that is a version was installed.
+#
+# Returns true (0) on success. Returns 1 for filesystem errors. Returns 2
+# when the repository can not be listed or the archive can not be
+# downloaded. Returns 3 when the specifier is not valid, when nothing
+# matches REF, or when the archive can not be expanded.
+bpm::downloadPackageFromGithub() {
+    local base best commit compared githubRef githubRepo githubUser headCommit line publicUrl ref refs status tag url version
+
+    if ! bpm::parseGithubSpec "$3"; then
+        log::error "Invalid GitHub repository for $2: $3"
+        log::error "Use github:USER/REPO or github:USER/REPO@REF."
+
+        return 3
+    fi
+
+    base=${BPM_GITHUB_URL:-https://github.com}
+    bpm::publicUrl publicUrl "$base/$githubUser/$githubRepo"
+
+    case "$base" in
+        https://* | file://*) ;;
+        *)
+            log::error "BPM_GITHUB_URL must start with https:// or file://: $publicUrl"
+
+            return 3
+            ;;
+    esac
+
+    if [[ "$githubRef" == "*" ]]; then
+        githubRef=""
+    fi
+
+    url=""
+    version=""
+    log::debug "Listing tags and branches: $publicUrl"
+    status=0
+    refs=$(bpm::gitLsRemote "$base/$githubUser/$githubRepo") || status=$?
+
+    if [[ "$status" -eq 127 ]]; then
+        if [[ -z "$githubRef" ]] || bpm::isVersionRange "$githubRef"; then
+            log::error "Installing $2 from $publicUrl needs git to list its tags. Install git, or name a tag, branch or commit: github:$githubUser/$githubRepo@REF"
+
+            return 2
+        fi
+
+        log::debug "git is not installed, downloading $githubRef without checking it"
+        url="$base/$githubUser/$githubRepo/archive/$githubRef.tar.gz"
+    else
+        if [[ "$status" -ne 0 ]]; then
+            log::error "Unable to list the tags of $publicUrl. Check that the repository exists and is public."
+
+            return 2
+        fi
+
+        # Lines are "COMMIT<tab>REF". Tags that point to tag objects are
+        # listed twice; the "^{}" line is not needed.
+        tag=""
+        best=""
+        commit=""
+        headCommit=""
+
+        while IFS= read -r line; do
+            ref=${line#*$'\t'}
+            line=${line%%$'\t'*}
+
+            # Commits go into URLs. Only use ones that look like commits.
+            [[ "$line" =~ ^[0123456789abcdef]{40,64}$ ]] || continue
+
+            case "$ref" in
+                HEAD)
+                    headCommit=$line
+                    ;;
+
+                refs/tags/*^{})
+                    ;;
+
+                refs/tags/*)
+                    ref=${ref#refs/tags/}
+
+                    if [[ -n "$githubRef" && "$ref" == "$githubRef" ]]; then
+                        tag=$ref
+                    fi
+
+                    # Pick the highest tag that is a version in the range.
+                    if semver::isValid "$ref" && semver::satisfies "$ref" "${githubRef:-*}" 2> /dev/null; then
+                        semver::compare compared "$ref" "${best:-0.0.0-0}"
+
+                        if [[ "$compared" == 1 ]]; then
+                            best=$ref
+                        fi
+                    fi
+                    ;;
+
+                refs/heads/*)
+                    if [[ -n "$githubRef" && "${ref#refs/heads/}" == "$githubRef" ]]; then
+                        commit=$line
+                    fi
+                    ;;
+            esac
+        done <<< "$refs"
+
+        # An exact tag name wins over a range. best is only set for an
+        # empty REF or a valid range.
+        tag=${tag:-$best}
+
+        if [[ -n "$tag" ]]; then
+            log::debug "Using tag $tag"
+            url="$base/$githubUser/$githubRepo/archive/refs/tags/$tag.tar.gz"
+
+            if semver::isValid "$tag"; then
+                version=${tag#v}
+            fi
+        elif [[ -z "$githubRef" ]]; then
+            if [[ -z "$headCommit" ]]; then
+                log::error "$publicUrl has no tags that are versions and no default branch."
+
+                return 3
+            fi
+
+            log::warn "$publicUrl has no tags that are versions. Installing the latest commit of its default branch, $headCommit."
+            url="$base/$githubUser/$githubRepo/archive/$headCommit.tar.gz"
+        elif bpm::isVersionRange "$githubRef"; then
+            log::error "No tag of $publicUrl is a version in the range $githubRef."
+
+            return 3
+        elif [[ -n "$commit" ]]; then
+            log::debug "Using commit $commit of branch $githubRef"
+            url="$base/$githubUser/$githubRepo/archive/$commit.tar.gz"
+        elif [[ "$githubRef" =~ ^[0123456789abcdefABCDEF]{7,40}$ ]]; then
+            url="$base/$githubUser/$githubRepo/archive/$githubRef.tar.gz"
+        else
+            log::error "$publicUrl has no tag or branch named $githubRef."
+
+            return 3
+        fi
+    fi
+
+    bpm::downloadPackageFromHttp "$1" "$2" "$url" "$3" "$version"
+}

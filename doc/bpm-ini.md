@@ -44,8 +44,9 @@ Packages this one needs. They are installed along with this package. The key is 
 * A version range for the [registry](https://github.com/bpm-rocks/registry): `*` (any), `^2.0.0`, `~1.2.3`, `2.x`, `>=1.2 <2`, `1.2.3 - 2.3.4`, `^1.0.0 || ^2.0.0`. The highest version in the registry's `[versions]` section that is in the range is installed; without `[versions]`, the package's `downloadUrl` is installed for any range, with a warning unless the range is `*`.
 * A local folder or archive (`.tar`, `.tar.gz`, `.tar.bz2`, `.zip`).
 * The URL of an archive.
+* A GitHub repository (bpm 2.2.0 and newer): `github:USER/REPO`, the highest tag that is a version, or `github:USER/REPO@REF`, where REF is a tag, a version range for the tags, a branch or a commit hash. See [GitHub repositories](../README.md#github-repositories).
 
-A value is a range when it has no `/`, does not start with `.` and is a valid range; anything else is a folder, archive or URL. Write local paths with a `/` (`./1.0`) when they could look like a range.
+A value is a range when it has no `/`, does not start with `.` and is a valid range. Otherwise it is an existing folder or archive, then `github:`, then a URL. Write local paths with a `/` (`./1.0`) when they could look like a range. A bare `USER/REPO` is a folder here; only the `bpm install` command line reads it as a GitHub repository.
 
 `bpm::include NAME` loads NAME's dependencies first, in the order they are listed, depth first and once each. `bpm bundle` builds these packages, and their own `[dependencies]`, into a bundled script. `[devDependencies]` are never bundled.
 

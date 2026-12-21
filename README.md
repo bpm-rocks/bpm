@@ -1,7 +1,7 @@
 bpm - Bash Package Manager
 ==========================
 
-Install Bash libraries and programs, load libraries with their dependencies, and build programs into single files that run without bpm. Pure Bash 3.2+; needs `curl` or `wget` and `tar` for downloads.
+Install Bash libraries and programs, load libraries with their dependencies, and build programs into single files that run without bpm. Pure Bash 3.2+; needs `curl` or `wget` and `tar` for downloads, and `git` to install from GitHub repositories by version.
 
     #!/usr/bin/env bash
     . bpm
@@ -39,8 +39,8 @@ Commands
 `bpm help [TOPIC]` shows help. `bpm help bundle` shows help for `bpm bundle`.
 
 
-`bpm install [-g | --global] [PACKAGE [VERSION]]`
--------------------------------------------------
+`bpm install [-g | --global] [PACKAGE [VERSION] | USER/REPO[@REF]]`
+-------------------------------------------------------------------
 
 Without `PACKAGE`, installs the `[dependencies]` and `[devDependencies]` of the `bpm.ini` in the current folder or the closest parent, into `bpm-modules/` next to it. With `PACKAGE`, installs that package there, or into `~/.bpm/` when there is no `bpm.ini` (bpm prints a line saying so), or into `/usr/lib/bpm/` with `--global`. Each package's own `[dependencies]` are installed too.
 
@@ -52,14 +52,44 @@ Without `PACKAGE`, installs the `[dependencies]` and `[devDependencies]` of the 
 | `./lib`, `../lib`, `/opt/lib`    | A local folder                                        |
 | `./lib.tar.gz`, `lib.zip`        | A local archive (`.tar`, `.tar.gz`, `.tar.bz2`, `.zip`) |
 | `https://...`, `file://...`      | The URL of an archive                                 |
+| `github:USER/REPO[@REF]`         | A [GitHub repository](#github-repositories)            |
 
-A value is a range when it has no `/`, does not start with `.` and is a valid range; anything else is a folder, archive or URL. Write local paths with a `/` (`./1.0`) when they could look like a range.
+A value is a range when it has no `/`, does not start with `.` and is a valid range. Otherwise it is an existing folder or archive, then `github:`, then a URL. Write local paths with a `/` (`./1.0`) when they could look like a range.
 
 `bpm install` exits 1 if any package or dependency fails, after trying all of them and naming each failure on stderr; a failed package is removed, so running it again retries it. `bpm install PACKAGE` never changes `bpm.ini`. (Before 2.1.2 only the last package counted.)
 
 An installed package is not replaced. When it is outside the requested range, `bpm install` warns; remove its folder and install again to change it. bpm refuses a package whose `bpm=` range does not include this bpm, and warns about a package without `bpm.ini`, because `bpm::include` can not load it.
 
 Programs listed in a package's `[install]` section, as `NAME=FILE`, get a small wrapper named NAME in the program folder (`bpm-modules/.bin/`, `~/.bpm/.bin/` or `/usr/bin/`). Running the wrapper runs FILE; sourcing it sources FILE. An existing file that bpm did not make is never replaced.
+
+### GitHub repositories
+
+Since bpm 2.2.0, packages can come straight from a public GitHub repository, as in [bpkg](https://github.com/bpkg/bpkg):
+
+    bpm install fidian/ansi                  # Highest version tag, named "ansi"
+    bpm install fidian/ansi@^4.0.0           # Highest version tag in a range
+    bpm install colors github:fidian/ansi    # Choose the package name
+
+In `bpm.ini`, write `github:` in front, so the value can not be mistaken for a folder:
+
+    [dependencies]
+    ansi=github:fidian/ansi@^4.0.0
+
+On the command line, a `PACKAGE` with a `/` is always `USER/REPO` (package names have no `/`); the package is named after `REPO`, in lowercase. To install a folder, give a name: `bpm install NAME ./folder`.
+
+bpm lists the repository's tags and branches with `git ls-remote` (no account or API token needed) and downloads GitHub's `.tar.gz` archive with `curl` or `wget`. `REF` picks what to install, in this order:
+
+1. None or `*`: the highest tag that is a version (`1.2.3` or `v1.2.3`; prereleases only when the range names one). When no tag is a version, the latest commit of the default branch, with a warning.
+2. A tag name, such as `v1.2.3` or `stable`: that tag.
+3. A [version range](#version-ranges): the highest version tag in it.
+4. A branch name: the latest commit of that branch.
+5. A commit hash of 7 to 40 hexadecimal digits: that commit.
+
+A branch whose name is also a range (`1.x`) is read as a range; a hash of digits only is read as a range too, so give more digits or use the full hash. Branches and the default branch are downloaded by commit, so `.bpm-source` and bundle headers record the exact commit along with the archive's SHA-256. Without `git`, only a tag, branch or commit `REF` works, and it is downloaded without checking it first.
+
+`USER`, `REPO` and `REF` may only use the characters GitHub allows in them (and those of ranges), so they are always safe in URLs. Only `https://github.com` is used; set `BPM_GITHUB_URL` to another `https://` server, such as GitHub Enterprise, or a `file://` folder for tests. Private repositories are not supported.
+
+The repository is installed like any other archive, so it needs a `bpm.ini` for `bpm::include` and its programs. A repository with only bpkg's `bpkg.json` or `package.json` is installed with a warning, and its files can be sourced from `bpm-modules/REPO/`. There is no `bpm update`: remove the package's folder and run `bpm install` again, or use `bpm bundle --update`.
 
 
 `bpm run [SCRIPT [ARGUMENT ...]]`

@@ -4,7 +4,9 @@
 #
 # $1 - Library directory for installation.
 # $2 - Package name.
-# $3 - Package version specifier.
+# $3 - URL of the archive.
+# $4 - Version specifier to record, when it is not the URL. Optional.
+# $5 - Version that was picked, to record. Optional.
 #
 # Records where the package came from with bpm::writeSourceRecord.
 #
@@ -36,5 +38,5 @@ bpm::downloadPackageFromHttp() {
 
     rm "$dest/.bpm-archive" || return 1
     bpm::fixPackageNesting "$dest" || return 1
-    bpm::writeSourceRecord "$dest" "$3" "$3" "$checksum"
+    bpm::writeSourceRecord "$dest" "${4:-$3}" "$3" "$checksum" "${5-}"
 }

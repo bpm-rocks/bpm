@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# Lists the branches and tags of a git repository with `git ls-remote`.
+# git never asks for a user name and password: GitHub asks for them when a
+# repository does not exist, and bpm may run without a terminal.
+#
+# $1 - Repository URL.
+#
+# Writes the lines of `git ls-remote`, "COMMIT<tab>REF", to stdout.
+#
+# Returns true (0) on success. Returns 127 when git is not installed, and
+# another non-zero status when the repository can not be listed.
+bpm::gitLsRemote() {
+    hash git &> /dev/null || return 127
+    GIT_TERMINAL_PROMPT=0 git ls-remote "$1" 2> /dev/null
+}
