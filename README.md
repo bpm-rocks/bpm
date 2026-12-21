@@ -13,13 +13,13 @@ Installation and Upgrade Instructions
 
 To install for everyone on the system, run these commands. This folder should already be in your `$PATH`, so it should be searched automatically when running commands. Other users on the system won't need to do anything to run this program. It is preferred to use this method when possible.
 
-    curl -sSOL https://git.io/bpm
+    curl -fsSOL https://raw.githubusercontent.com/bpm-rocks/bpm/master/bpm
     chmod 755 bpm
     sudo mv bpm /usr/bin/
 
 The other option is to install it just for you into your own `~/bin/` folder. This assumes you've already created a `~/bin/` folder. You almost certainly need to add your `~/bin/` folder to `$PATH` so it is searched for programs. Other users on the system will also need to do the same if they want to run any commands that use `bpm` to find libraries. Use this method when you do not have administrator access to a machine.
 
-    curl -sSOL https://git.io/bpm
+    curl -fsSOL https://raw.githubusercontent.com/bpm-rocks/bpm/master/bpm
     chmod 755 bpm
     mv bpm ~/bin/
 
@@ -57,7 +57,7 @@ The instructions are different for user and global installs.  First, let's deal 
     sudo rm /usr/bin/bpm
 
     # Delete libraries.
-    sudo rm /usr/lib/bpm/
+    sudo rm -rf /usr/lib/bpm/
 
     # Delete programs that were installed. These are wrapper scripts and they
     # all will contain "command file for bpm".
@@ -87,18 +87,32 @@ Well, like many other programs out there, you can get a help message by running 
 This displays a simple help message.
 
 
-### `bpm install [OPTIONS] [PACKAGE [...]]`
+### `bpm install [OPTIONS] [PACKAGE [VERSION]]`
 
 Installs packages. When there are no packages nor options on the command-line, this searches a `bpm.ini` file and installs all of the `[dependencies]` and `[devDependencies]` that are listed.
 
-With any arguments, the listed packages will be installed. They are installed into a parent folder that contains a [`bpm.ini` file][INI file]. If no parent is found, it will install into your local package folder, `~/.bpm/`.
+With a package name, that package will be installed. It is installed into a parent folder that contains a [`bpm.ini` file][INI file]. If no parent is found, it will install into your local package folder, `~/.bpm/`.
+
+`VERSION` says where to get the package. It is `*` when not given, which looks the package up in the [registry]. It can also be a local folder, a local archive (`.tar`, `.tar.gz`, `.tar.bz2` or `.zip`), or the URL of an archive. The same values work in the `[dependencies]` section of a `bpm.ini` file.
+
+    # Install from a GitHub tarball instead of the registry.
+    bpm install string https://github.com/bpm-rocks/string/archive/master.tar.gz
 
 Using the `--global` or `-g` flags will install the listed packages into the system's package folder. You'll probably need to also use `sudo` when you use `--global`.
+
+Programs that packages install are small wrapper scripts. `bpm` will not replace a file in the program folder (such as `/usr/bin/` for global installs) unless it is a wrapper that `bpm` made.
 
 
 ### `bpm run <SCRIPT> [ARGUMENT [...]]`
 
-Run a script from a `bpm.ini` that is in the current folder or any parent folder. Script names are case-insensitive, and are in the `[scripts]` section of the [INI file]. Arguments are all passed to the script.
+Run a script from a `bpm.ini` that is in the current folder or any parent folder. Script names are case-insensitive, and are in the `[scripts]` section of the [INI file]. Arguments are all passed to the script; they are added to the end of the script's command. The script runs in the folder that has the `bpm.ini` file, and the `bpm-modules/.bin/` folder next to it and `~/.bpm/.bin/` are added to `$PATH`.
+
+Without a script name, this lists the scripts.
+
+
+### `bpm version`
+
+Shows the version of `bpm` and when it was built.
 
 
 How to Leverage `bpm` Modules
@@ -170,5 +184,6 @@ Other Alternatives
 [INI File]: doc/bpm-ini.md
 [Jean]: https://github.com/ziyaddin/jean
 [pkgtool]: http://www.slackbook.org/html/package-management.html
+[registry]: https://github.com/bpm-rocks/registry
 [Tarp]: https://code.google.com/archive/p/tarp-package-manager/
 [Themis]: https://github.com/ByCh4n-Group/themis

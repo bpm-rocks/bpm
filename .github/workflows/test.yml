@@ -1,0 +1,78 @@
+name: Test
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+    branches: [master]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+
+      # Use the bpm from this commit, not the one on master, so changes are
+      # tested before every other repository starts downloading them.
+      - name: Put bpm on PATH
+        run: |
+          mkdir -p "$RUNNER_TEMP/bin"
+          ln -s "$GITHUB_WORKSPACE/bpm" "$RUNNER_TEMP/bin/bpm"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+
+      # Install straight from the GitHub tarballs, dependencies first, so the
+      # build does not rely on the registry. These are the libraries bundled
+      # into bpm (see util/build) plus time and unittest for the tests.
+      - name: Install dependencies
+        run: |
+          for package in is assign string strict array log path ini time unittest; do
+            bpm install "$package" "https://github.com/bpm-rocks/$package/archive/master.tar.gz"
+          done
+
+      # bpm is generated from lib/, src/ and the libraries in bpm-modules/.
+      # Rebuilding must give the committed file. Only the build date may
+      # differ.
+      - name: Check that bpm is up to date
+        run: |
+          util/build > "$RUNNER_TEMP/bpm.rebuilt"
+          if ! diff -u <(grep -v '^BPM_BUILD_DATE=' bpm) <(grep -v '^BPM_BUILD_DATE=' "$RUNNER_TEMP/bpm.rebuilt"); then
+            echo "::error::bpm is out of date. Run 'bpm install' and 'bpm run build', then commit bpm."
+            exit 1
+          fi
+
+      - name: Run tests
+        run: bpm run test
+
+      - name: Run tests with Bash 3.2
+        if: runner.os == 'Linux'
+        run: |
+          docker run --rm -v "$PWD:$PWD" -v "$PWD/bpm:/bpmbin/bpm:ro" \
+            -w "$PWD" -e HOME=/tmp bash:3.2 \
+            bash -c 'PATH=/bpmbin:$PATH; bpm-modules/.bin/unittest test/*/*.test'
+
+      # Install from the registry the way users do, in a folder with a space
+      # in its name, then run a package's tests with it.
+      - name: Install from the registry
+        run: |
+          export HOME="$RUNNER_TEMP/home"
+          mkdir -p "$HOME" "$RUNNER_TEMP/a project"
+          cd "$RUNNER_TEMP/a project"
+          bpm install is
+          test -f "$HOME/.bpm/.include/is"
+          curl -fsSL https://github.com/bpm-rocks/is/archive/master.tar.gz | tar xz
+          cd is-master
+          bpm install
+          bpm run test
+
+      - name: ShellCheck
+        if: runner.os == 'Linux'
+        run: |
+          shellcheck --version
+          shellcheck lib/* src/* util/build test/setup test/*/*.test test/lib/is-sourced bench-test/*
