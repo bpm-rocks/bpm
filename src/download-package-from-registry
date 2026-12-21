@@ -23,7 +23,7 @@
 # descriptor, if no version is in the range or if the archive can not be
 # expanded.
 bpm::downloadPackageFromRegistry() {
-    local best checksum compared definitionPrefix dest iniData iniUrl url version versions
+    local best checksum compared definitionPrefix dest iniData iniUrl publicUrl url version versions
 
     # Download INI from website
     log::debug "Loading package information from registry: $2"
@@ -31,7 +31,8 @@ bpm::downloadPackageFromRegistry() {
     iniData=$(bpm::getUrl "$iniUrl" || :)
 
     if [[ -z "$iniData" ]]; then
-        log::error "$2 is not in the registry, or the registry could not be reached: $iniUrl"
+        bpm::publicUrl publicUrl "$iniUrl"
+        log::error "$2 is not in the registry, or the registry could not be reached: $publicUrl"
 
         return 3
     fi
@@ -77,10 +78,13 @@ bpm::downloadPackageFromRegistry() {
 
     dest="$1/$2"
     mkdir -p "$dest" || return 1
-    log::debug "Downloading: $url"
+
+    # Messages show the URL without a user name, password or query.
+    bpm::publicUrl publicUrl "$url"
+    log::debug "Downloading: $publicUrl"
 
     if ! bpm::getUrl "$url" > "$dest/.bpm-archive"; then
-        log::error "Unable to download $2 from $url"
+        log::error "Unable to download $2 from $publicUrl"
 
         return 2
     fi
@@ -88,7 +92,7 @@ bpm::downloadPackageFromRegistry() {
     checksum=$(bpm::sha256 "$dest/.bpm-archive" || :)
 
     if ! bpm::expandArchive "$dest" ".bpm-archive"; then
-        log::error "Unable to expand the archive of $2 from $url"
+        log::error "Unable to expand the archive of $2 from $publicUrl"
 
         return 3
     fi

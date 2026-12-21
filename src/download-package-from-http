@@ -12,14 +12,16 @@
 # as not being able to make a folder. Returns 2 if there's a download problem.
 # Returns 3 if the archive can not be expanded.
 bpm::downloadPackageFromHttp() {
-    local checksum dest
+    local checksum dest publicUrl
 
     dest="$1/$2"
     mkdir -p "$dest" || return 1
-    log::debug "Downloading: $3"
+    # Messages show the URL without a user name, password or query.
+    bpm::publicUrl publicUrl "$3"
+    log::debug "Downloading: $publicUrl"
 
     if ! bpm::getUrl "$3" > "$dest/.bpm-archive"; then
-        log::error "Unable to download $2 from $3"
+        log::error "Unable to download $2 from $publicUrl"
 
         return 2
     fi
@@ -27,7 +29,7 @@ bpm::downloadPackageFromHttp() {
     checksum=$(bpm::sha256 "$dest/.bpm-archive" || :)
 
     if ! bpm::expandArchive "$dest" ".bpm-archive"; then
-        log::error "Unable to expand the archive of $2 from $3"
+        log::error "Unable to expand the archive of $2 from $publicUrl"
 
         return 3
     fi

@@ -51,7 +51,7 @@
 # version of bpm, if its include file or programs can not be set up, or if a
 # dependency fails to install.
 bpm::installPackage() {
-    local dependency dependencies installed package packagePrefix result version
+    local dependency dependencies installed package packagePrefix publicSpec result version
 
     # All packages are in lowercase. INI reading might return them in any
     # capitalization.
@@ -81,7 +81,8 @@ bpm::installPackage() {
     echo "Installing $package"
 
     if ! bpm::downloadPackage "$1" "$package" "$4"; then
-        log::error "Could not install $package (${4:-*}): unable to download or copy it."
+        bpm::publicUrl publicSpec "${4:-*}"
+        log::error "Could not install $package ($publicSpec): unable to download or copy it."
 
         # Remove the partially installed package so a later install does
         # not treat it as already installed.

@@ -14,6 +14,8 @@
 # unable to be determined. Returns 3 if the archive could not be expanded or
 # if there is invalid library information encountered.
 bpm::downloadPackage() {
+    local publicUrl
+
     if bpm::isVersionRange "$3"; then
         bpm::downloadPackageFromRegistry "$1" "$2" "${3:-*}"
     elif [[ -d "$3" ]]; then
@@ -23,7 +25,8 @@ bpm::downloadPackage() {
     elif [[ "$3" == *://* ]]; then
         bpm::downloadPackageFromHttp "$1" "$2" "$3"
     else
-        log::error "Unable to download package $2: $3"
+        bpm::publicUrl publicUrl "$3"
+        log::error "Unable to download package $2: $publicUrl"
         log::error "No known method of download."
 
         return 2

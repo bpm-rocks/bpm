@@ -7054,6 +7054,8 @@ bpm::checkBpmVersion() {
 # unable to be determined. Returns 3 if the archive could not be expanded or
 # if there is invalid library information encountered.
 bpm::downloadPackage() {
+    local publicUrl
+
     if bpm::isVersionRange "$3"; then
         bpm::downloadPackageFromRegistry "$1" "$2" "${3:-*}"
     elif [[ -d "$3" ]]; then
@@ -7063,7 +7065,8 @@ bpm::downloadPackage() {
     elif [[ "$3" == *://* ]]; then
         bpm::downloadPackageFromHttp "$1" "$2" "$3"
     else
-        log::error "Unable to download package $2: $3"
+        bpm::publicUrl publicUrl "$3"
+        log::error "Unable to download package $2: $publicUrl"
         log::error "No known method of download."
 
         return 2
@@ -7139,14 +7142,16 @@ bpm::downloadPackageFromFile() {
 # as not being able to make a folder. Returns 2 if there's a download problem.
 # Returns 3 if the archive can not be expanded.
 bpm::downloadPackageFromHttp() {
-    local checksum dest
+    local checksum dest publicUrl
 
     dest="$1/$2"
     mkdir -p "$dest" || return 1
-    log::debug "Downloading: $3"
+    # Messages show the URL without a user name, password or query.
+    bpm::publicUrl publicUrl "$3"
+    log::debug "Downloading: $publicUrl"
 
     if ! bpm::getUrl "$3" > "$dest/.bpm-archive"; then
-        log::error "Unable to download $2 from $3"
+        log::error "Unable to download $2 from $publicUrl"
 
         return 2
     fi
@@ -7154,7 +7159,7 @@ bpm::downloadPackageFromHttp() {
     checksum=$(bpm::sha256 "$dest/.bpm-archive" || :)
 
     if ! bpm::expandArchive "$dest" ".bpm-archive"; then
-        log::error "Unable to expand the archive of $2 from $3"
+        log::error "Unable to expand the archive of $2 from $publicUrl"
 
         return 3
     fi
@@ -7189,7 +7194,7 @@ bpm::downloadPackageFromHttp() {
 # descriptor, if no version is in the range or if the archive can not be
 # expanded.
 bpm::downloadPackageFromRegistry() {
-    local best checksum compared definitionPrefix dest iniData iniUrl url version versions
+    local best checksum compared definitionPrefix dest iniData iniUrl publicUrl url version versions
 
     # Download INI from website
     log::debug "Loading package information from registry: $2"
@@ -7197,7 +7202,8 @@ bpm::downloadPackageFromRegistry() {
     iniData=$(bpm::getUrl "$iniUrl" || :)
 
     if [[ -z "$iniData" ]]; then
-        log::error "$2 is not in the registry, or the registry could not be reached: $iniUrl"
+        bpm::publicUrl publicUrl "$iniUrl"
+        log::error "$2 is not in the registry, or the registry could not be reached: $publicUrl"
 
         return 3
     fi
@@ -7243,10 +7249,13 @@ bpm::downloadPackageFromRegistry() {
 
     dest="$1/$2"
     mkdir -p "$dest" || return 1
-    log::debug "Downloading: $url"
+
+    # Messages show the URL without a user name, password or query.
+    bpm::publicUrl publicUrl "$url"
+    log::debug "Downloading: $publicUrl"
 
     if ! bpm::getUrl "$url" > "$dest/.bpm-archive"; then
-        log::error "Unable to download $2 from $url"
+        log::error "Unable to download $2 from $publicUrl"
 
         return 2
     fi
@@ -7254,7 +7263,7 @@ bpm::downloadPackageFromRegistry() {
     checksum=$(bpm::sha256 "$dest/.bpm-archive" || :)
 
     if ! bpm::expandArchive "$dest" ".bpm-archive"; then
-        log::error "Unable to expand the archive of $2 from $url"
+        log::error "Unable to expand the archive of $2 from $publicUrl"
 
         return 3
     fi
@@ -7697,7 +7706,7 @@ bpm::install() {
 # version of bpm, if its include file or programs can not be set up, or if a
 # dependency fails to install.
 bpm::installPackage() {
-    local dependency dependencies installed package packagePrefix result version
+    local dependency dependencies installed package packagePrefix publicSpec result version
 
     # All packages are in lowercase. INI reading might return them in any
     # capitalization.
@@ -7727,7 +7736,8 @@ bpm::installPackage() {
     echo "Installing $package"
 
     if ! bpm::downloadPackage "$1" "$package" "$4"; then
-        log::error "Could not install $package (${4:-*}): unable to download or copy it."
+        bpm::publicUrl publicSpec "${4:-*}"
+        log::error "Could not install $package ($publicSpec): unable to download or copy it."
 
         # Remove the partially installed package so a later install does
         # not treat it as already installed.

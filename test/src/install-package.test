@@ -540,3 +540,42 @@ unittest::case::install-name-failure-leaves-bpm-ini-alone() {
     strict::run result bpm::install sample > /dev/null 2>&1
     [[ "$result" == 0 && "$(< bpm.ini)" == "$before" ]]
 }
+
+unittest::case::failure-messages-hide-url-secrets() {
+    local output
+
+    # Every download fails, so each message about a URL is written.
+    bpm::getUrl() {
+        case "$1" in
+            */packages/sample.ini)
+                printf '[sample]\ndownloadUrl=https://user:secret@example.invalid/s.tgz?token=secret\n'
+                ;;
+
+            */packages/child.ini)
+                printf '[child]\ndownloadUrl=https://example.invalid/c.tgz?token=secret#secret\n'
+                ;;
+
+            *)
+                return 22
+                ;;
+        esac
+    }
+
+    export BPM_REGISTRY_URL="https://user:secret@registry.invalid/r?token=secret"
+    makePackage source $'[dependencies]\nchild=*\nnot-there=*\nurl=https://user:secret@example.invalid/u.tgz?token=secret'
+    mkdir project
+    bpmTest::write project/bpm.ini $'[dependencies]\nsample=*\nparent='"$PWD/source"$'\ndirect=https://user:secret@example.invalid/d.tgz?token=secret'
+    cd project || return 1
+
+    # With debug messages on too.
+    output=$(DEBUG=all bpm::install 2>&1) && return 1
+    [[ "$output" == *"Unable to download sample from https://example.invalid/s.tgz"* ]] || return 1
+    [[ "$output" == *"Unable to download direct from https://example.invalid/d.tgz"* ]] || return 1
+    [[ "$output" == *"Unable to download child from https://example.invalid/c.tgz"* ]] || return 1
+    [[ "$output" == *"Could not install url (https://example.invalid/u.tgz)"* ]] || return 1
+    [[ "$output" == *"not-there is not in the registry, or the registry could not be reached: https://registry.invalid/r"* ]] || return 1
+    [[ "$output" != *secret* ]] || return 1
+    output=$(bpm::install sample-two "https://user:secret@example.invalid/2.tgz?token=secret" 2>&1) && return 1
+    [[ "$output" == *"Unable to download sample-two from https://example.invalid/2.tgz"* ]] || return 1
+    [[ "$output" != *secret* ]]
+}
