@@ -53,6 +53,8 @@
 # version of bpm, if its include file or programs can not be set up, or if a
 # dependency fails to install.
 bpm::installPackage() {
+    # githubRepo and githubUser are set by bpm::parseGithubSpec.
+    # shellcheck disable=SC2034
     local dependency dependencies githubRef githubRepo githubUser installed package packagePrefix publicSpec range result version
 
     # All packages are in lowercase. INI reading might return them in any

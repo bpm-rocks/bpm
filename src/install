@@ -39,6 +39,8 @@
 # packages are still installed when one fails, and each failure is reported
 # on stderr with the name of the package.
 bpm::install() {
+    # githubRef is set by bpm::parseGithubSpec, with the other two.
+    # shellcheck disable=SC2034
     local binDir failed githubRef githubRepo githubUser iniData iniFile iniPrefix libDir package result userInstall versionVar
 
     BPM_INSTALL_LIST=()

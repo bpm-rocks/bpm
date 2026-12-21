@@ -5290,6 +5290,8 @@ EOF_HELP
 # packages are still installed when one fails, and each failure is reported
 # on stderr with the name of the package.
 bpm::install() {
+    # githubRef is set by bpm::parseGithubSpec, with the other two.
+    # shellcheck disable=SC2034
     local binDir failed githubRef githubRepo githubUser iniData iniFile iniPrefix libDir package result userInstall versionVar
 
     BPM_INSTALL_LIST=()
@@ -5457,6 +5459,8 @@ bpm::install() {
 # version of bpm, if its include file or programs can not be set up, or if a
 # dependency fails to install.
 bpm::installPackage() {
+    # githubRepo and githubUser are set by bpm::parseGithubSpec.
+    # shellcheck disable=SC2034
     local dependency dependencies githubRef githubRepo githubUser installed package packagePrefix publicSpec range result version
 
     # All packages are in lowercase. INI reading might return them in any
