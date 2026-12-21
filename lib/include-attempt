@@ -10,8 +10,10 @@
 # of a library.
 bpm::includeAttempt() {
     [[ -f "$2" ]] || return 1
+
+    # The file to load is only known at run time.
+    # shellcheck disable=SC1090
     . "$2" || return 2
 
-    # shellcheck disable=SC2059
-    printf -v "$1" "$2"
+    printf -v "$1" '%s' "$2"
 }

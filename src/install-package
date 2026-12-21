@@ -32,14 +32,24 @@
 #   executable wrapper scripts. The wrappers will be created as
 #   `$BIN_DIR/$COMMAND_NAME`.
 #
-# This returns true (0) on success. Returns 1 if there is any issue downloading
-# the package.
+# This returns true (0) on success. Returns 1 if the package name is invalid,
+# if there is any issue downloading the package, if its include file or
+# programs can not be set up, or if a dependency fails to install.
 bpm::installPackage() {
-    local dependency dependencies package packagePrefix version
+    local dependency dependencies package packagePrefix result version
 
     # All packages are in lowercase. INI reading might return them in any
     # capitalization.
     string::toLower package "$3"
+
+    # The name becomes a directory under the library folder and is removed
+    # again when the download fails, so it must not be able to point
+    # anywhere else.
+    if ! bpm::isPackageName "$package"; then
+        log::error "Invalid package name: $3"
+
+        return 1
+    fi
 
     # See if it is already installed.
     if [[ -d "$1/$package" ]]; then
@@ -52,7 +62,10 @@ bpm::installPackage() {
 
     if ! bpm::downloadPackage "$1" "$package" "$4"; then
         log::error "Error downloading package."
-        rm -rf "${1:?}/$2"
+
+        # Remove the partially installed package so a later install does
+        # not treat it as already installed.
+        rm -rf "${1:?}/${package:?}"
 
         return 1
     fi
@@ -68,16 +81,19 @@ bpm::installPackage() {
     fi
 
     # Install
-    bpm::linkIncludeFile "$1" "$package" "$packagePrefix"
-    bpm::linkPrograms "$1" "$2" "$package" "$packagePrefix"
+    result=0
+    bpm::linkIncludeFile "$1" "$package" "$packagePrefix" || result=1
+    bpm::linkPrograms "$1" "$2" "$package" "$packagePrefix" || result=1
 
     # Install any dependencies
     ini::get dependencies "$packagePrefix" dependencies
 
-    if [[ "${#dependencies[@]}" ]]; then
+    if [[ "${#dependencies[@]}" -gt 0 ]]; then
         for dependency in "${dependencies[@]}"; do
             ini::get version "$packagePrefix" dependencies "$dependency"
-            bpm::installPackage "$1" "$2" "$dependency" "$version"
+            bpm::installPackage "$1" "$2" "$dependency" "$version" || result=1
         done
     fi
+
+    return "$result"
 }

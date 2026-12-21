@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# Removes the set-user-ID and set-group-ID bits from every regular file in
+# the current directory and its subdirectories. Used after expanding an
+# archive. Symbolic links are not followed.
+#
+# Returns true (0) on success, something else if `find` or `chmod` fails.
+bpm::removeSetId() {
+    find . -type f \( -perm -4000 -o -perm -2000 \) -exec chmod u-s,g-s {} +
+}

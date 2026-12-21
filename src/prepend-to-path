@@ -16,7 +16,7 @@ bpm::prependToPath() {
 
     # Find the resolved location
     oldPwd=$PWD
-    cd "$1"
+    cd "$1" || return
     log::debug "Prepending $2 to path: $PWD"
     PATH="$PWD:$PATH"
     cd "$oldPwd"

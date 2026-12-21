@@ -1,0 +1,199 @@
+#!/usr/bin/env bash
+# bpm, the set up and the fixtures are found at run time. unittest calls the
+# test cases, and the tests replace functions with stubs.
+# shellcheck disable=SC1091,SC2329
+. bpm
+bpm::include unittest
+unittest::run
+
+unittest::setup() {
+    . ../setup ../..
+}
+
+unittest::teardown() {
+    bpmTest::teardown
+}
+
+unittest::case::package-names() {
+    local name
+
+    for name in is embed-docs unittest a b2 my_lib lib.sh SaMpLe; do
+        bpm::isPackageName "$name" || return 1
+    done
+
+    # shellcheck disable=SC2016
+    for name in "" . .. .hidden ../x a/b /x "a b" "a*" '$(x)' -x; do
+        bpm::isPackageName "$name" && return 1
+    done
+
+    return 0
+}
+
+unittest::case::relative-paths() {
+    local path
+
+    for path in lib bin/x ./x "a..b" "..x" "x.."; do
+        bpm::isRelativePath "$path" || return 1
+    done
+
+    for path in "" / /etc/passwd .. ../x x/.. x/../y "x/../../y"; do
+        bpm::isRelativePath "$path" && return 1
+    done
+
+    return 0
+}
+
+unittest::case::find-parent-ini-with-spaces() {
+    local ini
+
+    mkdir -p "a dir/with spaces"
+    touch "a dir/bpm.ini"
+    cd "a dir/with spaces" || return 1
+    bpm::findParentIni ini || return 1
+    [[ "$ini" == "$TEST_TMP/a dir/bpm.ini" ]]
+}
+
+unittest::case::find-parent-ini-not-found() {
+    local ini
+
+    # Assume there is no bpm.ini above the temporary folder.
+    if [[ -n "$(cd / && find "$TEST_TMP/.." -maxdepth 0 -name bpm.ini)" ]]; then
+        return 0
+    fi
+
+    ini=unchanged
+    bpm::findParentIni ini && return 1
+    [[ "$ini" == unchanged ]]
+}
+
+# This tests changes to PATH.
+# shellcheck disable=SC2123
+unittest::case::prepend-to-path() {
+    local PATH=$PATH
+
+    mkdir "with space"
+    PATH=/original
+    bpm::prependToPath "with space" "test" || return 1
+    [[ "$PATH" == "$TEST_TMP/with space:/original" ]] || return 1
+    bpm::prependToPath "missing" "test" || return 1
+    [[ "$PATH" == "$TEST_TMP/with space:/original" ]]
+}
+
+# This tests changes to PATH.
+# shellcheck disable=SC2123
+unittest::case::add-locations-to-path() {
+    local PATH=$PATH
+
+    mkdir -p "project/bpm-modules/.bin" "$HOME/.bpm/.bin" project/sub
+    touch project/bpm.ini
+    cd project/sub || return 1
+    PATH=/original
+    bpm::addLocationsToPath || return 1
+    [[ "$PATH" == "$TEST_TMP/project/bpm-modules/.bin:$HOME/.bpm/.bin:"* ]]
+}
+
+# Makes a fake download program.
+#
+# $1 - Name of the program.
+# $2 - Exit status.
+fakeDownloader() {
+    mkdir -p bin
+    printf '#!%s\necho "%s $*"\nexit %s\n' "$BASH" "$1" "$2" > "bin/$1"
+    chmod 755 "bin/$1"
+}
+
+unittest::case::get-url-uses-curl() {
+    local output
+
+    fakeDownloader curl 0
+    fakeDownloader wget 0
+    output=$(PATH="$TEST_TMP/bin"; hash -r; bpm::getUrl "http://x/y z") || return 1
+    [[ "$output" == "curl --fail --silent --location http://x/y z" ]]
+}
+
+unittest::case::get-url-curl-failure() {
+    fakeDownloader curl 22
+    (PATH="$TEST_TMP/bin"; hash -r; bpm::getUrl "http://x/y" > /dev/null) && return 1
+
+    return 0
+}
+
+unittest::case::get-url-uses-wget() {
+    local output
+
+    fakeDownloader wget 0
+    output=$(PATH="$TEST_TMP/bin"; hash -r; bpm::getUrl "http://x/y") || return 1
+    [[ "$output" == "wget -O - http://x/y" ]]
+}
+
+unittest::case::get-url-wget-failure() {
+    fakeDownloader wget 8
+    (PATH="$TEST_TMP/bin"; hash -r; bpm::getUrl "http://x/y" > /dev/null) && return 1
+
+    return 0
+}
+
+unittest::case::get-url-without-tools() {
+    mkdir bin
+    (PATH="$TEST_TMP/bin"; hash -r; bpm::getUrl "http://x/y" 2> /dev/null) && return 1
+
+    return 0
+}
+
+unittest::case::help() {
+    local output
+
+    output=$(bpm::help) || return 1
+    [[ "$output" == *"install [OPTIONS] [PACKAGE [VERSION]]"* ]]
+}
+
+unittest::case::help-unknown-topic() {
+    bpm::help nope > /dev/null && return 1
+
+    return 0
+}
+
+unittest::case::version() {
+    local output
+
+    output=$(BPM_VERSION=1.2.3 BPM_BUILD_DATE=2020-01-02T03:04:05+00:00 bpm::version) || return 1
+    [[ "$output" == "# BPM - Bash Package Manager, version 1.2.3, built 2020-01-02 03:04:05 UTC"* ]] || return 1
+    [[ "$output" == *"BPM_VERSION=1.2.3"* ]]
+}
+
+unittest::case::command-required() {
+    local result
+
+    strict::run result bpm 2> /dev/null
+    [[ "$result" == 1 ]]
+}
+
+unittest::case::unknown-command() {
+    local result
+
+    strict::run result bpm nope 2> /dev/null
+    [[ "$result" == 2 ]]
+}
+
+unittest::case::command-dispatch() {
+    local output
+
+    bpm::version() {
+        echo "version called"
+    }
+
+    bpm::install() {
+        echo "install called: $*"
+    }
+
+    bpm::run() {
+        echo "run called: $*"
+    }
+
+    output=$(bpm version) || return 1
+    [[ "$output" == "version called" ]] || return 1
+    output=$(bpm install -g "a b") || return 1
+    [[ "$output" == "install called: -g a b" ]] || return 1
+    output=$(bpm run test x) || return 1
+    [[ "$output" == "run called: test x" ]]
+}

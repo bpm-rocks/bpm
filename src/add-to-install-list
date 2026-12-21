@@ -24,6 +24,8 @@ bpm::addToInstallList() {
 
             return 1
         fi
+
+        return 0
     fi
 
     BPM_INSTALL_LIST[${#BPM_INSTALL_LIST[@]}]=$1

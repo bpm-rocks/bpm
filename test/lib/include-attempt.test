@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# bpm, the set up and the fixtures are found at run time. unittest calls the
+# test cases, and the tests replace functions with stubs.
+# shellcheck disable=SC1091,SC2329
 . bpm
 bpm::include unittest
 unittest::run
@@ -28,4 +31,12 @@ unittest::case::success() {
     testing="unchanged"
     bpm::includeAttempt testing include-attempt/pass || return 1
     [[ "$testing" == include-attempt/pass ]]
+}
+
+unittest::case::path-with-percent-sign() {
+    local testing
+
+    testing="unchanged"
+    bpm::includeAttempt testing "include-attempt/100%s/pass" || return 1
+    [[ "$testing" == "include-attempt/100%s/pass" ]]
 }

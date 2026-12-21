@@ -1,0 +1,242 @@
+#!/usr/bin/env bash
+# bpm, the set up and the fixtures are found at run time. unittest calls the
+# test cases, and the tests replace functions with stubs.
+# shellcheck disable=SC1091,SC2329
+. bpm
+bpm::include unittest
+unittest::run
+
+unittest::setup() {
+    . ../setup ../..
+}
+
+unittest::teardown() {
+    bpmTest::teardown
+}
+
+# Makes a package folder with a bpm.ini file.
+#
+# $1 - Folder.
+# $2 - Contents of bpm.ini.
+makePackage() {
+    bpmTest::write "$1/bpm.ini" "$2"
+    bpmTest::write "$1/libsample" "SAMPLE_LOADED=true"
+    bpmTest::write "$1/bin/sample" $'#!/usr/bin/env bash\necho "sample ran: $*"'
+    chmod 755 "$1/bin/sample"
+}
+
+unittest::case::failed-download-removes-only-the-package() {
+    # Simulate a download that fails after writing part of the package.
+    bpm::downloadPackage() {
+        mkdir -p "$1/$2"
+        echo "partial" > "$1/$2/partial"
+
+        return 2
+    }
+
+    # The old code removed "$libDir/$binDir" instead of the package. With a
+    # relative bin folder that is a real folder, so make it exist.
+    mkdir -p modules/other modules/bin bin
+    echo "keep" > modules/other/file
+    echo "keep" > modules/bin/file
+    echo "keep" > bin/file
+
+    bpm::installPackage modules bin broken "*" > /dev/null 2>&1 && return 1
+    [[ ! -e modules/broken ]] || return 1
+    [[ -f modules/other/file ]] || return 1
+    [[ -f modules/bin/file ]] || return 1
+    [[ -f bin/file ]]
+}
+
+unittest::case::failed-download-can-be-retried() {
+    bpm::downloadPackage() {
+        mkdir -p "$1/$2"
+
+        return 2
+    }
+
+    bpm::installPackage modules bin broken "*" > /dev/null 2>&1 && return 1
+
+    # A second attempt must not think the package is already installed.
+    bpm::downloadPackage() {
+        mkdir -p "$1/$2"
+        touch "$1/$2/second-attempt"
+    }
+
+    bpm::installPackage modules bin broken "*" > /dev/null 2>&1 || return 1
+    [[ -f modules/broken/second-attempt ]]
+}
+
+unittest::case::rejects-unsafe-package-names() {
+    local name
+
+    bpm::downloadPackage() {
+        echo "should not be called" >&2
+
+        return 1
+    }
+
+    mkdir modules victim
+    touch victim/file
+
+    for name in "../victim" "a/b" ".hidden" "" "/tmp" ".."; do
+        bpm::installPackage modules bin "$name" "*" > /dev/null 2>&1 && return 1
+    done
+
+    [[ -f victim/file ]]
+}
+
+unittest::case::lowercases-the-package-name() {
+    bpm::downloadPackage() {
+        mkdir -p "$1/$2"
+    }
+
+    bpm::installPackage modules bin SaMpLe "*" > /dev/null || return 1
+    [[ -d modules/sample ]]
+}
+
+unittest::case::already-installed-package-is-skipped() {
+    bpm::downloadPackage() {
+        echo "should not be called" >&2
+
+        return 1
+    }
+
+    mkdir -p modules/sample
+    bpm::installPackage modules bin sample "*" > /dev/null
+}
+
+unittest::case::installs-from-a-directory() {
+    local output
+
+    makePackage source $'[package]\ninclude=libsample\n[install]\nsample=bin/sample'
+    bpm::installPackage "$PWD/modules" "$PWD/modules/.bin" sample "$PWD/source" > /dev/null || return 1
+    [[ -f modules/sample/libsample ]] || return 1
+    [[ -f modules/.include/sample ]] || return 1
+
+    # The include wrapper loads the library.
+    unset SAMPLE_LOADED
+    . modules/.include/sample
+    [[ "${SAMPLE_LOADED-}" == true ]] || return 1
+
+    # The program wrapper runs the program with its arguments.
+    output=$(modules/.bin/sample "a b" c) || return 1
+    [[ "$output" == "sample ran: a b c" ]]
+}
+
+unittest::case::installs-dependencies() {
+    makePackage source $'[dependencies]\nchild=../child-source'
+    makePackage child-source $'[package]\nname=child'
+
+    # Dependencies with a path are relative to the current directory.
+    mkdir work
+    cd work || return 1
+    bpm::installPackage ../modules ../modules/.bin sample ../source > /dev/null || return 1
+    [[ -f ../modules/sample/bpm.ini ]] || return 1
+    [[ -f ../modules/child/bpm.ini ]]
+}
+
+unittest::case::failed-dependency-is-an-error() {
+    makePackage source $'[dependencies]\nmissing=/does/not/exist'
+    bpm::installPackage "$PWD/modules" "$PWD/modules/.bin" sample "$PWD/source" > /dev/null 2>&1 && return 1
+
+    # The package itself is installed. Only the dependency failed.
+    [[ -d modules/sample ]] || return 1
+    [[ ! -e modules/missing ]]
+}
+
+unittest::case::missing-include-file-is-an-error() {
+    makePackage source $'[package]\ninclude=does-not-exist'
+    bpm::installPackage "$PWD/modules" "$PWD/modules/.bin" sample "$PWD/source" > /dev/null 2>&1 && return 1
+    [[ ! -e modules/.include/sample ]]
+}
+
+unittest::case::installs-from-a-nested-tar-gz() {
+    makePackage archive/sample-master $'[package]\ninclude=libsample'
+    tar czf sample.tar.gz -C archive sample-master
+    bpm::installPackage "$PWD/modules" "$PWD/modules/.bin" sample "$PWD/sample.tar.gz" > /dev/null || return 1
+
+    # The single folder in the archive is removed and the archive is gone.
+    [[ -f modules/sample/libsample ]] || return 1
+    [[ ! -e modules/sample/.bpm-archive ]] || return 1
+    [[ -f modules/.include/sample ]]
+}
+
+unittest::case::archive-that-is-not-an-archive-is-an-error() {
+    echo "not an archive" > bad.tar.gz
+    bpm::installPackage "$PWD/modules" "$PWD/modules/.bin" sample "$PWD/bad.tar.gz" > /dev/null 2>&1 && return 1
+    [[ ! -e modules/sample ]]
+}
+
+unittest::case::http-download-failure-is-an-error() {
+    bpm::getUrl() {
+        echo "partial"
+
+        return 22
+    }
+
+    bpm::installPackage "$PWD/modules" "$PWD/modules/.bin" sample "https://example.invalid/sample.tar.gz" > /dev/null 2>&1 && return 1
+    [[ ! -e modules/sample ]]
+}
+
+unittest::case::registry-download-failure-is-an-error() {
+    local result
+
+    # The registry answers, but the archive download fails.
+    bpm::getUrl() {
+        case "$1" in
+            */registry/*)
+                printf '[sample]\ndownloadUrl=https://example.invalid/sample.tar.gz\n'
+                ;;
+
+            *)
+                echo "partial"
+
+                return 22
+                ;;
+        esac
+    }
+
+    mkdir modules
+    strict::run result bpm::downloadPackageFromRegistry "$PWD/modules" sample "*"
+    [[ "$result" == 2 ]]
+}
+
+unittest::case::registry-archive-that-is-not-an-archive-is-an-error() {
+    local result
+
+    bpm::getUrl() {
+        case "$1" in
+            */registry/*)
+                printf '[sample]\ndownloadUrl=https://example.invalid/sample.tar.gz\n'
+                ;;
+
+            *)
+                echo "not an archive"
+                ;;
+        esac
+    }
+
+    mkdir modules
+    strict::run result bpm::downloadPackageFromRegistry "$PWD/modules" sample "*"
+    [[ "$result" == 3 ]]
+}
+
+unittest::case::registry-package-not-found() {
+    local result
+
+    bpm::getUrl() {
+        return 22
+    }
+
+    mkdir modules
+    strict::run result bpm::downloadPackageFromRegistry "$PWD/modules" sample "*" 2> /dev/null
+    [[ "$result" == 3 ]]
+}
+
+unittest::case::unknown-version-is-an-error() {
+    local result
+
+    strict::run result bpm::downloadPackage "$PWD/modules" sample "1.0.0" 2> /dev/null
+    [[ "$result" == 2 ]]
+}

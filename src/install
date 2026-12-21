@@ -22,9 +22,12 @@
 #
 # See `bpm::installPackage()` for more details.
 #
-# This returns true (0) on success.
+# This returns true (0) on success. Returns 1 when there is nothing to install,
+# when an option is not known, when the versions in `bpm.ini` conflict, or
+# when the last package fails to install. The other packages are still
+# installed when one fails.
 bpm::install() {
-    local binDir iniFile libDir package versionVar
+    local binDir iniFile libDir package result versionVar
 
     BPM_INSTALL_LIST=()
 
@@ -36,8 +39,8 @@ bpm::install() {
         fi
 
         log::debug "Install is using INI: $iniFile"
-        bpm::packagesFromIni "$iniFile" dependencies
-        bpm::packagesFromIni "$iniFile" devDependencies
+        bpm::packagesFromIni "$iniFile" dependencies || return 1
+        bpm::packagesFromIni "$iniFile" devDependencies || return 1
         libDir="${iniFile%/*}/bpm-modules"
         binDir="$libDir/.bin"
     else
@@ -56,8 +59,14 @@ bpm::install() {
             shift
         fi
 
-        if [[ "$1" == -* ]]; then
+        if [[ "${1-}" == -* ]]; then
             log::warn "Unknown option: $1"
+
+            return 1
+        fi
+
+        if [[ -z "${1-}" ]]; then
+            log::error "No package name specified."
 
             return 1
         fi
@@ -66,14 +75,25 @@ bpm::install() {
         bpm::addToInstallList "$1" "${2:-*}"
     fi
 
-    # Now install everything
+    # Now install everything. Keep going when one package fails so the
+    # others still get installed.
+    #
+    # The result is the result of the last package, as it always was. Many
+    # bpm.ini files list devDependencies that are not in the registry (such
+    # as embed-docs), so failing when any package fails would make
+    # "bpm install" fail in those projects.
+    result=0
+
     if [[ "${#BPM_INSTALL_LIST[@]}" -gt 0 ]]; then
         for package in "${BPM_INSTALL_LIST[@]}"; do
             string::toHex versionVar "$package"
             versionVar="BPM_INSTALL_LIST_$versionVar"
-            bpm::installPackage "$libDir" "$binDir" "$package" "${!versionVar}"
+            result=0
+            bpm::installPackage "$libDir" "$binDir" "$package" "${!versionVar}" || result=$?
         done
     else
         log::debug "No packages to install."
     fi
+
+    return "$result"
 }

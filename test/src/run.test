@@ -1,0 +1,94 @@
+#!/usr/bin/env bash
+# bpm, the set up and the fixtures are found at run time. unittest calls the
+# test cases, and the tests replace functions with stubs.
+# shellcheck disable=SC1091,SC2329
+. bpm
+bpm::include unittest
+unittest::run
+
+unittest::setup() {
+    . ../setup ../..
+    mkdir -p "project dir/sub dir"
+    bpmTest::write "project dir/bpm.ini" $'[scripts]\nargs=printf "[%s]"\npwd=pwd\nfail=false\nsemi=false;\npath=echo "$PATH"\nmulti=echo one; echo two'
+    cd "project dir/sub dir" || return 1
+}
+
+unittest::teardown() {
+    bpmTest::teardown
+}
+
+unittest::case::passes-arguments-to-the-script() {
+    local output
+
+    # shellcheck disable=SC2016
+    output=$(bpm::run args "a b" '$(touch pwned)' "*") || return 1
+    # shellcheck disable=SC2016
+    [[ "${output#*$'\n'}" == '[a b][$(touch pwned)][*]' ]] || return 1
+    [[ ! -e pwned && ! -e ../pwned ]]
+}
+
+unittest::case::arguments-go-to-the-last-command() {
+    local output
+
+    output=$(bpm::run multi extra) || return 1
+    [[ "${output#*$'\n'}" == $'one\ntwo extra' ]]
+}
+
+unittest::case::script-without-arguments() {
+    local output
+
+    output=$(bpm::run args) || return 1
+
+    # printf with no arguments still prints the format once.
+    [[ "${output#*$'\n'}" == '[]' ]]
+}
+
+unittest::case::runs-in-the-ini-folder() {
+    local output
+
+    output=$(bpm::run pwd) || return 1
+    [[ "${output#*$'\n'}" == "$TEST_TMP/project dir" ]]
+}
+
+unittest::case::returns-the-script-status() {
+    local result
+
+    strict::run result bpm::run fail > /dev/null
+    [[ "$result" == 1 ]] || return 1
+
+    # A trailing semicolon keeps its status when there are no arguments.
+    strict::run result bpm::run semi > /dev/null
+    [[ "$result" == 1 ]]
+}
+
+unittest::case::unknown-script() {
+    local result
+
+    strict::run result bpm::run nope > /dev/null 2>&1
+    [[ "$result" == 2 ]]
+}
+
+unittest::case::lists-scripts() {
+    local output
+
+    output=$(bpm::run) || return 1
+    [[ "$output" == *"ARGS=printf \"[%s]\""* ]] || return 1
+    [[ "$output" == *"FAIL=false"* ]]
+}
+
+unittest::case::no-ini() {
+    local result
+
+    cd "$TEST_TMP" || return 1
+    strict::run result bpm::run 2> /dev/null
+    [[ "$result" == 1 ]]
+}
+
+unittest::case::adds-module-folders-to-path() {
+    local output
+
+    mkdir -p "$TEST_TMP/project dir/bpm-modules/.bin" "$HOME/.bpm/.bin"
+    output=$(bpm::run path) || return 1
+    output=${output#*$'\n'}
+    [[ "$output" == "$TEST_TMP/project dir/bpm-modules/.bin:$HOME/.bpm/.bin:"* ]]
+}

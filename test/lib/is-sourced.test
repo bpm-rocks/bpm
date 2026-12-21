@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# bpm, the set up and the fixtures are found at run time. unittest calls the
+# test cases, and the tests replace functions with stubs.
+# shellcheck disable=SC1091,SC2329
 . bpm
 bpm::include unittest
 unittest::run
