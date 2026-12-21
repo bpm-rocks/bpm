@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+# Writes the SHA-256 checksum of a file to stdout as 64 lowercase hexadecimal
+# digits. Uses `sha256sum`, `shasum -a 256` or `openssl`, whichever is
+# available.
+#
+# $1 - File name.
+#
+# Returns true (0) on success. Returns 1 when no tool is available or the
+# file can not be read.
+bpm::sha256() {
+    local digest
+
+    if hash sha256sum &> /dev/null; then
+        digest=$(sha256sum < "$1") || return 1
+        digest=${digest%% *}
+    elif hash shasum &> /dev/null; then
+        digest=$(shasum -a 256 < "$1") || return 1
+        digest=${digest%% *}
+    elif hash openssl &> /dev/null; then
+        # Prints "(stdin)= HEX" or "SHA2-256(stdin)= HEX".
+        digest=$(openssl dgst -sha256 < "$1") || return 1
+        digest=${digest##* }
+    else
+        log::debug "No sha256sum, shasum or openssl to compute a checksum."
+
+        return 1
+    fi
+
+    if [[ "${#digest}" -ne 64 || "$digest" == *[!0123456789abcdef]* ]]; then
+        log::debug "Unexpected checksum output: $digest"
+
+        return 1
+    fi
+
+    echo "$digest"
+}

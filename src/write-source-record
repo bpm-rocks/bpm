@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+# Records where an installed package came from. The record is the file
+# `.bpm-source` in the package's folder. `bpm bundle` copies it into the
+# header of a bundle. It has one `key=value` per line:
+#
+#     spec=*
+#     url=https://github.com/bpm-rocks/is/archive/master.tar.gz
+#     sha256=0123...
+#
+# * `spec` - The version specifier the package was installed with.
+# * `url` - The URL that was downloaded, when it was downloaded.
+# * `sha256` - Checksum of the downloaded or copied archive, when there was
+#   an archive and a checksum tool was available.
+#
+# $1 - Package folder.
+# $2 - Version specifier.
+# $3 - URL, may be empty.
+# $4 - SHA-256 checksum, may be empty.
+#
+# Returns true (0) on success, 1 if the file can not be written.
+bpm::writeSourceRecord() {
+    local key value
+
+    {
+        echo "# Written by bpm install. Records where this package came from."
+
+        for key in spec url sha256; do
+            case "$key" in
+                spec) value=$2 ;;
+                url) value=$3 ;;
+                sha256) value=$4 ;;
+            esac
+
+            # One value per line.
+            value=${value//$'\n'/ }
+            value=${value//$'\r'/ }
+
+            if [[ -n "$value" ]]; then
+                printf '%s=%s\n' "$key" "$value"
+            fi
+        done
+    } > "$1/.bpm-source"
+}

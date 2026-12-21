@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+# Reads one value from a package's `.bpm-source` file. See
+# `bpm::writeSourceRecord`.
+#
+# $1 - Target variable name.
+# $2 - Package folder.
+# $3 - Key (`spec`, `url` or `sha256`).
+#
+# Sets the target to an empty string when the file or the key is missing.
+#
+# Returns nothing.
+bpm::readSourceRecord() {
+    local line result
+
+    result=""
+
+    if [[ -f "$2/.bpm-source" ]]; then
+        while IFS= read -r line || [[ -n "$line" ]]; do
+            if [[ "$line" == "$3="* ]]; then
+                result=${line#*=}
+            fi
+        done < "$2/.bpm-source"
+    fi
+
+    local "$1" && assign::value "$1" "$result"
+}

@@ -6,6 +6,8 @@
 # $2 - Package name.
 # $3 - Package version specifier.
 #
+# Records where the package came from with bpm::writeSourceRecord.
+#
 # Returns true (0) on success. Returns 1 if the folder can not be copied.
 bpm::downloadPackageFromDirectory() {
     local dest
@@ -14,5 +16,6 @@ bpm::downloadPackageFromDirectory() {
     log::debug "Copying folder: $3"
     mkdir -p "$1" || return 1
     cp -R "$3" "$dest" || return 1
-    bpm::fixPackageNesting "$dest"
+    bpm::fixPackageNesting "$dest" || return 1
+    bpm::writeSourceRecord "$dest" "$3" "" ""
 }
