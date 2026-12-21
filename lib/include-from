@@ -4,6 +4,14 @@
 # $1 - Folder to start searching from.
 # $2 - Name of library to include.
 #
+# When NAME is the name of the project that the folder is in, and its
+# `bpm.ini` has `include=FILE`, the project's own library is loaded from
+# FILE, the way `bpm bundle` bundles it. The project is the closest folder
+# with `bpm.ini`, searching from the folder up. See `bpm::includeOwnName`
+# for the rule. Otherwise the folder and its parents are searched for
+# `bpm-modules/.include/NAME`, and then the user's and the system's
+# libraries.
+#
 # The library's `bpm.ini` is read first. When its `[package]` section has
 # `bpm=RANGE` and this bpm's version is not in that range, nothing is
 # loaded. Otherwise each package in its `[dependencies]` section is
@@ -25,7 +33,7 @@
 # can not be found or loaded, or the name is invalid. Returns 2 when no name
 # is given.
 bpm::includeFrom() {
-    local bpmIncDep bpmIncDeps bpmIncFile bpmIncKey bpmIncLine bpmIncNocase bpmIncOldPwd bpmIncPkg bpmIncRange bpmIncSearch bpmIncSection bpmIncVar
+    local bpmIncDep bpmIncDeps bpmIncDir bpmIncFile bpmIncInclude bpmIncModules bpmIncName bpmIncOldPwd bpmIncOwn bpmIncPkg bpmIncRange bpmIncRoot bpmIncSearch bpmIncStatus bpmIncVar
 
     if [[ -z "${2-}" ]]; then
         echo "No module name specified." >&2
@@ -48,77 +56,83 @@ bpm::includeFrom() {
     fi
 
     # Resolve ".." and similar things into a full path. Much faster than
-    # `$(cd "$1"; pwd)`. The extra slash at the end lets the loop below
+    # `$(cd "$1"; pwd)`. The extra slash at the end lets the loops below
     # remove one folder each time and still check the root folder.
     bpmIncOldPwd=$PWD
     cd "$1" || return 1
-    bpmIncSearch="$PWD/"
+    bpmIncDir=$PWD
     cd "$bpmIncOldPwd" || return 1
-    bpmIncFile=""
 
-    while [[ -n "$bpmIncSearch" && -z "$bpmIncFile" ]]; do
+    # The project that the folder is in, and whether NAME is its own
+    # library.
+    bpmIncSearch="${bpmIncDir%/}/"
+    bpmIncRoot=""
+
+    while [[ -n "$bpmIncSearch" && -z "$bpmIncRoot" ]]; do
         bpmIncSearch=${bpmIncSearch%/*}
 
-        if [[ -f "$bpmIncSearch/bpm-modules/.include/$2" ]]; then
-            bpmIncFile="$bpmIncSearch/bpm-modules/.include/$2"
+        if [[ -f "$bpmIncSearch/bpm.ini" ]]; then
+            bpmIncRoot=${bpmIncSearch:-/}
         fi
     done
 
-    # Then the user's libraries, the system's libraries and where
-    # `bpm install --global` puts libraries.
-    for bpmIncSearch in ~/.bpm "${BPM_GLOBAL_PATH-}" "${BPM_GLOBAL_INSTALL_PATH:-/usr/lib/bpm}"; do
-        if [[ -z "$bpmIncFile" && -f "$bpmIncSearch/.include/$2" ]]; then
-            bpmIncFile="$bpmIncSearch/.include/$2"
+    bpmIncFile=""
+    bpmIncName=""
+    bpmIncOwn=""
+
+    if [[ -n "$bpmIncRoot" ]]; then
+        bpm::includeIni "${bpmIncRoot%/}/bpm.ini"
+        bpm::includeOwnName bpmIncOwn "$bpmIncRoot" "$bpmIncDir" "$bpmIncName" "$bpmIncInclude"
+    fi
+
+    if [[ -n "$bpmIncOwn" && "$bpmIncOwn" == "$2" ]]; then
+        bpmIncPkg=$bpmIncRoot
+        bpmIncModules="${bpmIncRoot%/}/bpm-modules"
+        bpmIncFile="${bpmIncRoot%/}/$bpmIncInclude"
+
+        if [[ ! -f "$bpmIncFile" ]]; then
+            echo "BPM include $2 is this project, but its include file does not exist: $bpmIncFile" >&2
+
+            return 1
         fi
-    done
+    else
+        bpmIncSearch="${bpmIncDir%/}/"
 
-    if [[ -z "$bpmIncFile" ]]; then
-        echo "BPM include not found: $2" >&2
+        while [[ -n "$bpmIncSearch" && -z "$bpmIncFile" ]]; do
+            bpmIncSearch=${bpmIncSearch%/*}
 
-        return 1
+            if [[ -f "$bpmIncSearch/bpm-modules/.include/$2" ]]; then
+                bpmIncFile="$bpmIncSearch/bpm-modules/.include/$2"
+            fi
+        done
+
+        # Then the user's libraries, the system's libraries and where
+        # `bpm install --global` puts libraries.
+        for bpmIncSearch in ~/.bpm "${BPM_GLOBAL_PATH-}" "${BPM_GLOBAL_INSTALL_PATH:-/usr/lib/bpm}"; do
+            if [[ -z "$bpmIncFile" && -f "$bpmIncSearch/.include/$2" ]]; then
+                bpmIncFile="$bpmIncSearch/.include/$2"
+            fi
+        done
+
+        if [[ -z "$bpmIncFile" ]]; then
+            if [[ "$bpmIncName" == "$2" && -z "$bpmIncInclude" ]]; then
+                echo "BPM include not found: $2. The project in ${bpmIncRoot} is named $2, but its bpm.ini has no include=FILE in [package], so it has no library to load." >&2
+            else
+                echo "BPM include not found: $2" >&2
+            fi
+
+            return 1
+        fi
+
+        bpmIncModules=${bpmIncFile%/.include/*}
+        bpmIncPkg="$bpmIncModules/$2"
     fi
 
     # Mark it first, so a dependency cycle stops here.
     printf -v "$bpmIncVar" '%s' "$bpmIncFile"
-    bpmIncPkg="${bpmIncFile%/.include/*}/$2"
-    bpmIncDeps=()
-    bpmIncRange=""
 
-    # Read [dependencies] and [package] bpm from bpm.ini. Section names and
-    # keys are not case sensitive.
-    if [[ -f "$bpmIncPkg/bpm.ini" ]]; then
-        bpmIncNocase=-u
-        shopt -q nocasematch && bpmIncNocase=-s
-        shopt -s nocasematch
-        bpmIncSection=""
-
-        while IFS= read -r bpmIncLine || [[ -n "$bpmIncLine" ]]; do
-            bpmIncLine=${bpmIncLine#"${bpmIncLine%%[![:space:]]*}"}
-            bpmIncLine=${bpmIncLine%"${bpmIncLine##*[![:space:]]}"}
-
-            case "$bpmIncLine" in
-                \[*\])
-                    bpmIncSection=${bpmIncLine:1:${#bpmIncLine}-2}
-                    ;;
-
-                [\;\#]* | "") ;;
-
-                *=*)
-                    bpmIncKey=${bpmIncLine%%=*}
-                    bpmIncKey=${bpmIncKey%"${bpmIncKey##*[![:space:]]}"}
-
-                    if [[ "$bpmIncSection" == dependencies ]]; then
-                        bpmIncDeps[${#bpmIncDeps[@]}]=$bpmIncKey
-                    elif [[ "$bpmIncSection" == package && "$bpmIncKey" == bpm ]]; then
-                        bpmIncRange=${bpmIncLine#*=}
-                        bpmIncRange=${bpmIncRange#"${bpmIncRange%%[![:space:]]*}"}
-                    fi
-                    ;;
-            esac
-        done < "$bpmIncPkg/bpm.ini"
-
-        shopt "$bpmIncNocase" nocasematch
-    fi
+    # Read [dependencies] and [package] bpm from bpm.ini.
+    bpm::includeIni "${bpmIncPkg%/}/bpm.ini"
 
     if [[ -n "$bpmIncRange" ]] && ! semver::satisfies "${BPM_VERSION-}" "$bpmIncRange"; then
         echo "BPM include $2 needs bpm $bpmIncRange, but this is bpm ${BPM_VERSION-(unknown)}. Install a bpm in that range or a version of $2 that works with this bpm." >&2
@@ -133,7 +147,7 @@ bpm::includeFrom() {
             bpmIncDep=$(tr ABCDEFGHIJKLMNOPQRSTUVWXYZ abcdefghijklmnopqrstuvwxyz <<< "$bpmIncDep")
         fi
 
-        if [[ -d "${bpmIncFile%/.include/*}/$bpmIncDep" && ! -f "${bpmIncFile%/.include/*}/.include/$bpmIncDep" ]]; then
+        if [[ -d "$bpmIncModules/$bpmIncDep" && ! -f "$bpmIncModules/.include/$bpmIncDep" ]]; then
             continue
         fi
 
@@ -145,7 +159,20 @@ bpm::includeFrom() {
         fi
     done
 
-    if ! bpm::includeAttempt "$bpmIncVar" "$bpmIncFile"; then
+    if [[ -n "$bpmIncOwn" && "$bpmIncOwn" == "$2" ]]; then
+        # Load the project's library from the project's folder, the way the
+        # include file of an installed package does.
+        bpmIncOldPwd=$PWD
+        cd "$bpmIncPkg" || return 1
+        bpmIncStatus=0
+        bpm::includeAttempt "$bpmIncVar" "$bpmIncFile" || bpmIncStatus=1
+        cd "$bpmIncOldPwd" || return 1
+    else
+        bpmIncStatus=0
+        bpm::includeAttempt "$bpmIncVar" "$bpmIncFile" || bpmIncStatus=1
+    fi
+
+    if [[ "$bpmIncStatus" -ne 0 ]]; then
         unset "$bpmIncVar"
 
         return 1

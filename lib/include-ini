@@ -1,0 +1,79 @@
+#!/usr/bin/env bash
+# Reads the values that `bpm::includeFrom` needs from a `bpm.ini` file,
+# without other libraries, because it runs before they are loaded.
+#
+# $1 - The `bpm.ini` file.
+#
+# Sets these variables, which the caller must declare as local:
+#
+# * `bpmIncDeps` - Array of the keys in `[dependencies]`, in order.
+# * `bpmIncInclude` - `include` in `[package]`.
+# * `bpmIncName` - `name` in `[package]`, in lowercase.
+# * `bpmIncRange` - `bpm` in `[package]`.
+#
+# Section names and keys are not case sensitive. Values are trimmed. A
+# missing file sets empty values.
+#
+# Returns nothing.
+# The variables are the caller's.
+# shellcheck disable=SC2034
+bpm::includeIni() {
+    local bpmIncKey bpmIncLine bpmIncNocase bpmIncSection bpmIncValue
+
+    bpmIncDeps=()
+    bpmIncInclude=""
+    bpmIncName=""
+    bpmIncRange=""
+
+    [[ -f "$1" ]] || return 0
+
+    bpmIncNocase=-u
+    shopt -q nocasematch && bpmIncNocase=-s
+    shopt -s nocasematch
+    bpmIncSection=""
+
+    while IFS= read -r bpmIncLine || [[ -n "$bpmIncLine" ]]; do
+        bpmIncLine=${bpmIncLine#"${bpmIncLine%%[![:space:]]*}"}
+        bpmIncLine=${bpmIncLine%"${bpmIncLine##*[![:space:]]}"}
+
+        case "$bpmIncLine" in
+            \[*\])
+                bpmIncSection=${bpmIncLine:1:${#bpmIncLine}-2}
+                ;;
+
+            [\;\#]* | "") ;;
+
+            *=*)
+                bpmIncKey=${bpmIncLine%%=*}
+                bpmIncKey=${bpmIncKey%"${bpmIncKey##*[![:space:]]}"}
+                bpmIncValue=${bpmIncLine#*=}
+                bpmIncValue=${bpmIncValue#"${bpmIncValue%%[![:space:]]*}"}
+
+                if [[ "$bpmIncSection" == dependencies ]]; then
+                    bpmIncDeps[${#bpmIncDeps[@]}]=$bpmIncKey
+                elif [[ "$bpmIncSection" == package ]]; then
+                    case "$bpmIncKey" in
+                        bpm)
+                            bpmIncRange=$bpmIncValue
+                            ;;
+
+                        include)
+                            bpmIncInclude=$bpmIncValue
+                            ;;
+
+                        name)
+                            bpmIncName=$bpmIncValue
+                            ;;
+                    esac
+                fi
+                ;;
+        esac
+    done < "$1"
+
+    shopt "$bpmIncNocase" nocasematch
+
+    # Package names are always lowercase.
+    if [[ "$bpmIncName" == *[ABCDEFGHIJKLMNOPQRSTUVWXYZ]* ]]; then
+        bpmIncName=$(tr ABCDEFGHIJKLMNOPQRSTUVWXYZ abcdefghijklmnopqrstuvwxyz <<< "$bpmIncName")
+    fi
+}

@@ -6,19 +6,23 @@
 # $3 - Package name.
 # $4 - INI prefix.
 #
-# Each wrapper is named after the file it runs. When the wrapper is sourced
-# it sources the file, otherwise it runs it. It decides with
-# `sourced::isSourced`, which is copied into it from this bpm, so the wrapper
-# needs nothing else. An existing file in the bin folder is only replaced
-# when it is a wrapper that bpm generated, so a package can not replace
-# other programs, such as ones in `/usr/bin` during a global install.
+# The `[install]` section lists programs as `NAME=FILE`, like `bin` in npm.
+# The wrapper is named NAME and runs FILE, which is relative to the package
+# and may be in a subfolder, such as `bin/tool`. NAME must be a plain file
+# name. Keys in INI files are not case sensitive, so the command is NAME in
+# lowercase. When the wrapper is sourced it sources FILE, otherwise it runs it.
+# It decides with `sourced::isSourced`, which is copied into it from this
+# bpm, so the wrapper needs nothing else. An existing file in the bin folder
+# is only replaced when it is a wrapper that bpm generated, so a package can
+# not replace other programs, such as ones in `/usr/bin` during a global
+# install.
 #
 # Returns true (0) on success or when there are no programs. Returns 1 when
-# a program is outside the package (also through a symbolic link), does
-# not exist, would replace a file that bpm did not generate, or the wrapper
-# can not be written.
+# NAME is not a plain file name, when FILE is outside the package (also
+# through a symbolic link) or does not exist, when the wrapper would replace
+# a file that bpm did not generate, or when it can not be written.
 bpm::linkPrograms() {
-    local dest isSourced libFolderResolved oldPwd programs quoted src
+    local dest isSourced libFolderResolved name oldPwd programs quoted
 
     ini::get programs "$4" install
 
@@ -36,11 +40,23 @@ bpm::linkPrograms() {
     libFolderResolved=$PWD
     cd "$oldPwd" || return 1
 
-    for src in "${programs[@]}"; do
-        ini::get dest "$4" install "$src"
+    for name in "${programs[@]}"; do
+        ini::get dest "$4" install "$name"
+
+        # Keys in INI files are not case sensitive and come back in
+        # uppercase. Commands are in lowercase, like package names.
+        string::toLower name "$name"
+
+        # The name becomes a file in the bin folder, so it must not lead
+        # anywhere else or be hidden.
+        if [[ -z "$name" || "$name" == [.-]* || "$name" == *[!a-zA-Z0-9._+@-]* ]]; then
+            log::error "Invalid program name in [install]: $name"
+
+            return 1
+        fi
 
         if [[ -z "$dest" ]]; then
-            log::error "Destination is empty for program: $src"
+            log::error "File is empty for program: $name"
 
             return 1
         fi
@@ -67,10 +83,8 @@ bpm::linkPrograms() {
             mkdir -p "$2" || return 1
         fi
 
-        src=${dest##*/}
-
-        if [[ -e "$2/$src" || -L "$2/$src" ]] && ! grep -q "^# Generated command file for bpm$" "$2/$src" 2> /dev/null; then
-            log::error "Refusing to replace a file that bpm did not create: $2/$src"
+        if [[ -e "$2/$name" || -L "$2/$name" ]] && ! grep -q "^# Generated command file for bpm$" "$2/$name" 2> /dev/null; then
+            log::error "Refusing to replace a file that bpm did not create: $2/$name"
 
             return 1
         fi
@@ -78,12 +92,12 @@ bpm::linkPrograms() {
         # The path comes from the package. Quote it so it can not break out
         # of the generated script.
         printf -v quoted '%q' "$libFolderResolved/$dest"
-        log::debug "Writing program wrapper $src -> $3/$dest"
+        log::debug "Writing program wrapper $name -> $3/$dest"
 
         # Remove an old wrapper first. Writing to it would follow it if it
         # were a symbolic link.
-        rm -f "${2:?}/${src:?}"
-        cat > "$2/$src" <<EOF || return 1
+        rm -f "${2:?}/${name:?}"
+        cat > "$2/$name" <<EOF || return 1
 #!/usr/bin/env bash
 # Generated command file for bpm
 $isSourced
@@ -94,6 +108,6 @@ else
     $quoted \${@+"\$@"}
 fi
 EOF
-        chmod 755 "$2/$src" || return 1
+        chmod 755 "$2/$name" || return 1
     done
 }

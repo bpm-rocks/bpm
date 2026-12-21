@@ -76,6 +76,38 @@ bpm::bundle() {
         return 1
     fi
 
+    # The bundle is written next to the output file and renamed into place,
+    # so its folder must exist and be writable. Check before doing any
+    # work. The folder is never made: a mistyped path should not leave
+    # new folders behind.
+    if [[ -n "$bundleOutput" ]] && ! $bundleCheck; then
+        bpm::bundleDirname bundleDir "$bundleOutput"
+
+        if [[ ! -e "$bundleDir" ]]; then
+            log::error "bpm bundle: output folder does not exist: $bundleDir"
+
+            return 1
+        fi
+
+        if [[ ! -d "$bundleDir" ]]; then
+            log::error "bpm bundle: output folder is not a folder: $bundleDir"
+
+            return 1
+        fi
+
+        if [[ ! -w "$bundleDir" || ! -x "$bundleDir" ]]; then
+            log::error "bpm bundle: output folder is not writable: $bundleDir"
+
+            return 1
+        fi
+
+        if [[ -d "$bundleOutput" ]]; then
+            log::error "bpm bundle: output is a folder, not a file: $bundleOutput"
+
+            return 1
+        fi
+    fi
+
     # Find the project.
     if [[ "$bundleEntry" == "-" ]]; then
         bundleDir=$PWD

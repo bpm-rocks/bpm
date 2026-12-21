@@ -65,5 +65,10 @@ Commands that `bpm run NAME` runs from the folder with the `bpm.ini` file. Extra
 `[install]`
 -----------
 
-Programs to install, as `NAME=FILE`. FILE is relative to the package, and a wrapper with the same file name as FILE is written to the program folder (`bpm-modules/.bin/`, `~/.bpm/.bin/` or `/usr/bin/`). Running the wrapper runs FILE; sourcing the wrapper sources FILE. The file must stay inside the package, and an existing file that `bpm` did not create is not replaced. This works the same as in bpm 1.x; the wrappers now use a copy of `sourced::isSourced` instead of `bpm::isSourced`.
+Programs to install, as `NAME=FILE`, like `bin` in npm's `package.json`. NAME is the command: a wrapper named NAME is written to the program folder (`bpm-modules/.bin/`, `~/.bpm/.bin/` or `/usr/bin/`). FILE is the program it runs, relative to the package; it may be in a subfolder. Running the wrapper runs FILE; sourcing the wrapper sources FILE. NAME may only have letters, numbers, `.`, `_`, `+`, `@` and `-`, and must not start with `.` or `-`. Like all keys, NAME is not case sensitive; the command is NAME in lowercase. The file must stay inside the package, and an existing file that `bpm` did not create is not replaced.
+
+    [install]
+    my-tool=bin/my-tool.sh
+
+This installs the command `my-tool`, which runs `bin/my-tool.sh`. Before bpm 2.1.1 the wrapper was named after FILE's file name (`my-tool.sh` here) and NAME was not used, as in bpm 1.x. The wrappers use a copy of `sourced::isSourced` instead of 1.x's `bpm::isSourced`.
 

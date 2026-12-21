@@ -125,6 +125,17 @@ unittest::case::installs-from-a-directory() {
     [[ "$output" == "sample ran: a b c" ]]
 }
 
+unittest::case::installs-program-under-its-name() {
+    local output
+
+    # [install] is NAME=FILE: the command is NAME and runs FILE.
+    makePackage source $'[install]\nsample-tool=bin/sample'
+    bpm::installPackage "$PWD/modules" "$PWD/modules/.bin" sample "$PWD/source" > /dev/null || return 1
+    [[ ! -e modules/.bin/sample ]] || return 1
+    output=$(modules/.bin/sample-tool x) || return 1
+    [[ "$output" == "sample ran: x" ]]
+}
+
 unittest::case::installs-dependencies() {
     makePackage source $'[dependencies]\nchild=../child-source'
     makePackage child-source $'[package]\nname=child'
@@ -265,7 +276,7 @@ unittest::case::linked-program-is-refused() {
     makePackage source $'[install]\nsample=bin/sh'
     ln -s /bin/sh source/bin/sh
     bpm::installPackage "$PWD/modules" "$PWD/modules/.bin" sample "$PWD/source" > /dev/null 2>&1 && return 1
-    [[ ! -e modules/.bin/sh ]]
+    [[ ! -e modules/.bin/sh && ! -e modules/.bin/sample ]]
 }
 
 # Version ranges and the registry.

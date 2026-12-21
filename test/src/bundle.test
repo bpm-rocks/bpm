@@ -552,6 +552,73 @@ unittest::case::command-check() {
     cmp -s out before
 }
 
+unittest::case::command-output-folder-missing() {
+    local output
+
+    # The error comes before any other work: the missing dependency is not
+    # reported, and the folder is not made.
+    makeProject
+    rm -r bpm-modules/a
+    output=$(bpm bundle -o dist/tool "sub dir/script" 2>&1) && return 1
+    [[ "$output" == "ERROR: bpm bundle: output folder does not exist: dist" ]] || return 1
+    [[ ! -e dist ]] || return 1
+    output=$(bpm bundle -o "$TEST_TMP/a/b/tool" "sub dir/script" 2>&1) && return 1
+    [[ "$output" == "ERROR: bpm bundle: output folder does not exist: $TEST_TMP/a/b" ]] || return 1
+    [[ ! -e "$TEST_TMP/a" ]]
+}
+
+unittest::case::command-output-folder-is-a-file() {
+    local output
+
+    makeProject
+    echo "file" > dist
+    output=$(bpm bundle -o dist/tool "sub dir/script" 2>&1) && return 1
+    [[ "$output" == "ERROR: bpm bundle: output folder is not a folder: dist" ]] || return 1
+    [[ "$(cat dist)" == file ]]
+}
+
+unittest::case::command-output-is-a-folder() {
+    local output
+
+    makeProject
+    mkdir dist
+    output=$(bpm bundle -o dist "sub dir/script" 2>&1) && return 1
+    [[ "$output" == "ERROR: bpm bundle: output is a folder, not a file: dist" ]] || return 1
+    [[ "$(echo dist/*)" == "dist/*" ]]
+}
+
+unittest::case::command-output-folder-not-writable() {
+    local output
+
+    # root can write to any folder, so this can not be tested as root.
+    if [[ "$(id -u)" == 0 ]]; then
+        return 0
+    fi
+
+    makeProject
+    mkdir dist
+    chmod 555 dist
+    if output=$(bpm bundle -o dist/tool "sub dir/script" 2>&1); then
+        chmod 755 dist
+
+        return 1
+    fi
+
+    chmod 755 dist
+    [[ "$output" == "ERROR: bpm bundle: output folder is not writable: dist" ]] || return 1
+    [[ "$(echo dist/* dist/.bpm*)" == "dist/* dist/.bpm*" ]]
+}
+
+unittest::case::command-output-folder-exists() {
+    local output
+
+    makeProject
+    mkdir dist
+    bpm bundle -o dist/tool "sub dir/script" || return 1
+    output=$(env -i PATH=/usr/bin:/bin "$BASH" dist/tool) || return 1
+    [[ "$output" == "loaded: a " ]]
+}
+
 unittest::case::command-check-missing-file() {
     makeProject
     bpm bundle --check -o out "sub dir/script" 2> /dev/null && return 1

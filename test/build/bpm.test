@@ -102,3 +102,34 @@ unittest::case::help-bundle() {
     output=$(runBuiltBpm help bundle 2>&1) || return 1
     [[ "$output" == "bpm bundle [--update] [--check] [-o FILE] SCRIPT"* ]]
 }
+
+unittest::case::script-includes-its-own-project() {
+    local output
+
+    # Like fidian/maze: bpm.ini has name=maze and include=src/libmaze, and
+    # src/maze runs ". bpm; bpm::include maze". The dependency is a local
+    # folder, so nothing is downloaded.
+    mkdir -p "$TEST_TMP/bin" "$TEST_TMP/maze/src" "$TEST_TMP/dep"
+    ln -s "$BUILT_BPM" "$TEST_TMP/bin/bpm"
+    printf '[package]\nname=dep\nversion=1.0.0\ninclude=libdep\n' > "$TEST_TMP/dep/bpm.ini"
+    printf 'dep::hi() {\n    echo "dep says hi"\n}\n' > "$TEST_TMP/dep/libdep"
+    printf '[package]\nname=maze\nversion=1.0.0\ninclude=src/libmaze\n\n[dependencies]\ndep=../dep\n' > "$TEST_TMP/maze/bpm.ini"
+    printf 'maze::run() {\n    dep::hi\n    echo "maze ran"\n}\n' > "$TEST_TMP/maze/src/libmaze"
+    printf '#!/usr/bin/env bash\n. bpm\nbpm::include maze\nmaze::run\n' > "$TEST_TMP/maze/src/maze"
+    chmod 755 "$TEST_TMP/maze/src/maze"
+    (
+        cd "$TEST_TMP/maze" || exit 1
+        env -i HOME="$TEST_TMP" PATH="$TEST_TMP/bin:/usr/bin:/bin" "$BASH" "$BUILT_BPM" install > /dev/null
+    ) || return 1
+    output=$(cd "$TEST_TMP" && env -i HOME="$TEST_TMP" PATH="$TEST_TMP/bin:${BASH%/*}:/usr/bin:/bin" maze/src/maze 2>&1) || return 1
+    [[ "$output" == $'dep says hi\nmaze ran' ]] || return 1
+
+    # The bundle has the same result, and --check is stable.
+    (
+        cd "$TEST_TMP/maze" || exit 1
+        env -i HOME="$TEST_TMP" PATH="$TEST_TMP/bin:/usr/bin:/bin" "$BASH" "$BUILT_BPM" bundle -o maze.sh src/maze &&
+            env -i HOME="$TEST_TMP" PATH="$TEST_TMP/bin:/usr/bin:/bin" "$BASH" "$BUILT_BPM" bundle --check -o maze.sh src/maze
+    ) || return 1
+    output=$(env -i PATH=/usr/bin:/bin "$BASH" "$TEST_TMP/maze/maze.sh" 2>&1) || return 1
+    [[ "$output" == $'dep says hi\nmaze ran' ]]
+}

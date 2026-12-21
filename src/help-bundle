@@ -27,7 +27,8 @@ A line "bpm::include NAME", where NAME is the project's own package
 (name= and include= in [package] of its bpm.ini), bundles the project's
 own library there, after its dependencies. The header shows it as "this
 project". This works for scripts in the project's folder, but not in its
-bpm-modules folder; there NAME is the installed package.
+bpm-modules folder; there NAME is the installed package. bpm::include
+follows the same rule when the script runs without bundling.
 
 A library may only define functions and variables. Commands at its top
 level, outside functions, are refused with the file and line. Lines that
@@ -39,7 +40,8 @@ Options:
     -o FILE, --output FILE
                 Write the bundle to FILE instead of stdout. FILE is
                 replaced only when the bundle was made without errors, and
-                it is made executable.
+                it is made executable. FILE's folder must exist and be
+                writable; it is not made.
     --check     Do not write anything. Make the bundle and compare it with
                 FILE from -o. Exits with 1 and shows the differences when
                 FILE is missing or different. Use this in CI.
@@ -48,6 +50,7 @@ Options:
 
 Examples:
 
+    mkdir -p dist
     bpm bundle -o dist/my-tool my-tool
     bpm bundle --check -o dist/my-tool my-tool
     bpm bundle --update -o dist/my-tool my-tool

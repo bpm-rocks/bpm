@@ -1,0 +1,211 @@
+#!/usr/bin/env bash
+# bpm, the set up and the fixtures are found at run time. unittest calls the
+# test cases (SC2317 is the older ShellCheck name of SC2329).
+# shellcheck disable=SC1090,SC1091,SC2016,SC2034,SC2317,SC2329
+# bpm::include NAME, where NAME is the project's own package, loads the
+# project's library, by the same rule as bpm bundle.
+. bpm
+bpm::include unittest
+unittest::run
+
+unittest::setup() {
+    local F
+
+    for F in ../../lib/*; do
+        . "$F"
+    done
+
+    TEST_TMP=$(mktemp -d "${TMPDIR:-/tmp}/bpm-test.XXXXXX")
+    cd "$TEST_TMP" || return 1
+    TEST_TMP=$PWD
+    export HOME="$TEST_TMP/home"
+    export BPM_GLOBAL_PATH="$TEST_TMP/none"
+    export BPM_GLOBAL_INSTALL_PATH="$TEST_TMP/none"
+    mkdir -p "$HOME" project/src
+    LOADED=""
+    BPM_VERSION=2.0.0
+}
+
+unittest::teardown() {
+    cd / && rm -rf "${TEST_TMP:?}"
+}
+
+# Installs a library in a project's bpm-modules the way bpm install does.
+# When it is loaded it adds its name to LOADED.
+#
+# $1 - Name.
+# $2 - Lines for its bpm.ini after [package]. Optional.
+# $3 - Project folder. Optional, defaults to "project".
+makeLib() {
+    local dir
+
+    dir=${3-project}/bpm-modules
+    mkdir -p "$dir/$1" "$dir/.include"
+    printf '[package]\nname=%s\ninclude=lib%s\n%s\n' "$1" "$1" "${2-}" > "$dir/$1/bpm.ini"
+    printf 'LOADED="${LOADED}%s "\n' "$1" > "$dir/$1/lib$1"
+    printf '#!/usr/bin/env bash\npushd "${BASH_SOURCE[0]%%/*}/../%s" &> /dev/null\n. ./lib%s\npopd &> /dev/null\n' "$1" "$1" > "$dir/.include/$1"
+}
+
+# Makes the project "own" with the library src/libown, which needs a, which
+# needs b. The library records the folder it was loaded in.
+#
+# $1 - Lines for [package] after name. Optional, defaults to
+#      "include=src/libown".
+makeOwnProject() {
+    printf '[package]\nname=own\n%s\n\n[dependencies]\na=*\n' "${1-include=src/libown}" > project/bpm.ini
+    printf 'LOADED="${LOADED}own(project) "\nOWN_PWD=$PWD\n' > project/src/libown
+    makeLib a $'[dependencies]\nb=*'
+    makeLib b
+}
+
+# Includes a library from a script, so the search starts at the script.
+#
+# $1 - Script file.
+# $2 - Name.
+includeFrom() {
+    mkdir -p "${1%/*}"
+    printf 'bpm::include %s\n' "$2" > "$1"
+    . "$1"
+}
+
+unittest::case::own-library-after-dependencies() {
+    makeOwnProject
+    includeFrom project/src/tool own || return 1
+    [[ "$LOADED" == "b a own(project) " ]] || return 1
+
+    # It is loaded from the project's folder, like an installed library.
+    [[ "$OWN_PWD" == "$TEST_TMP/project" && "$PWD" == "$TEST_TMP" ]] || return 1
+
+    # Only once.
+    includeFrom project/src/tool own || return 1
+    includeFrom project/tool own || return 1
+    [[ "$LOADED" == "b a own(project) " ]]
+}
+
+unittest::case::own-library-from-deeper-folder() {
+    makeOwnProject
+    includeFrom project/test/unit/x.test own || return 1
+    [[ "$LOADED" == "b a own(project) " ]]
+}
+
+unittest::case::own-library-wins-over-installed-package() {
+    makeOwnProject
+    makeLib own
+    includeFrom project/src/tool own || return 1
+    [[ "$LOADED" == "b a own(project) " ]]
+}
+
+unittest::case::own-library-dependency-cycle() {
+    # a needs own, which is being loaded: own is loaded once, after a.
+    makeOwnProject
+    makeLib a $'[dependencies]\nown=*'
+    includeFrom project/src/tool own || return 1
+    [[ "$LOADED" == "a own(project) " ]]
+}
+
+unittest::case::own-library-bpm-range() {
+    local output
+
+    makeOwnProject $'include=src/libown\nbpm=>=3.0.0'
+    output=$(includeFrom project/src/tool own 2>&1) && return 1
+    [[ "$output" == *"BPM include own needs bpm >=3.0.0, but this is bpm 2.0.0."* ]] || return 1
+    [[ -z "$LOADED" ]] || return 1
+
+    # Not marked as loaded.
+    [[ -z "${bpm_include_own-}" ]]
+}
+
+unittest::case::own-library-missing-dependency() {
+    local output
+
+    makeOwnProject
+    rm -r project/bpm-modules/b project/bpm-modules/.include/b
+    output=$(includeFrom project/src/tool own 2>&1) && return 1
+    [[ "$output" == *"BPM include a needs b, which could not be loaded."* ]] || return 1
+    [[ "$output" == *"BPM include own needs a, which could not be loaded."* ]]
+}
+
+unittest::case::own-library-missing-file() {
+    local output
+
+    makeOwnProject
+    rm project/src/libown
+    output=$(includeFrom project/src/tool own 2>&1) && return 1
+    [[ "$output" == *"BPM include own is this project, but its include file does not exist: $TEST_TMP/project/src/libown"* ]]
+}
+
+unittest::case::script-in-bpm-modules-gets-installed-package() {
+    # A script in bpm-modules belongs to an installed package.
+    makeOwnProject
+    makeLib own
+    includeFrom project/bpm-modules/tools/tool own || return 1
+    [[ "$LOADED" == "own " ]]
+}
+
+unittest::case::installed-package-uses-its-own-files() {
+    # A script in an installed package that includes that package gets the
+    # installed package, with its dependencies from the project.
+    makeOwnProject
+    makeLib other $'[dependencies]\na=*'
+    includeFrom project/bpm-modules/other/bin/tool other || return 1
+    [[ "$LOADED" == "b a other " ]]
+}
+
+unittest::case::script-in-other-project-gets-installed-package() {
+    makeOwnProject
+    mkdir other
+    printf '[package]\nname=other\n\n[dependencies]\nown=*\n' > other/bpm.ini
+    makeLib own "" other
+    includeFrom other/bin/tool own || return 1
+    [[ "$LOADED" == "own " ]]
+}
+
+unittest::case::other-names-are-searched-as-before() {
+    makeOwnProject
+    includeFrom project/src/tool a || return 1
+    [[ "$LOADED" == "b a " ]]
+}
+
+unittest::case::project-without-include-uses-installed-package() {
+    makeOwnProject ""
+    makeLib own
+    includeFrom project/src/tool own || return 1
+    [[ "$LOADED" == "own " ]]
+}
+
+unittest::case::project-without-include-not-found() {
+    local output
+
+    makeOwnProject ""
+    output=$(includeFrom project/src/tool own 2>&1) && return 1
+    [[ "$output" == "BPM include not found: own. The project in $TEST_TMP/project is named own, but its bpm.ini has no include=FILE in [package], so it has no library to load." ]]
+}
+
+unittest::case::name-is-not-case-sensitive() {
+    makeOwnProject
+    sed 's/^name=own$/NAME=Own/' project/bpm.ini > project/bpm.ini.new
+    mv project/bpm.ini.new project/bpm.ini
+    includeFrom project/src/tool own || return 1
+    [[ "$LOADED" == "b a own(project) " ]]
+}
+
+unittest::case::own-name-rule() {
+    local result
+
+    bpm::includeOwnName result /p /p own lib || return 1
+    [[ "$result" == own ]] || return 1
+    bpm::includeOwnName result /p /p/src/deep own lib || return 1
+    [[ "$result" == own ]] || return 1
+    bpm::includeOwnName result /p /p/bpm-modules own lib || return 1
+    [[ -z "$result" ]] || return 1
+    bpm::includeOwnName result /p /p/bpm-modules/x/bin own lib || return 1
+    [[ -z "$result" ]] || return 1
+    bpm::includeOwnName result /p /p/src own "" || return 1
+    [[ -z "$result" ]] || return 1
+    bpm::includeOwnName result /p /p/src "" lib || return 1
+    [[ -z "$result" ]] || return 1
+    bpm::includeOwnName result /p /other own lib || return 1
+    [[ -z "$result" ]] || return 1
+    bpm::includeOwnName result / /src own lib || return 1
+    [[ "$result" == own ]]
+}

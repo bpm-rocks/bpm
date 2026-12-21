@@ -57,7 +57,7 @@ A value is a range when it has no `/`, does not start with `.` and is a valid ra
 
 An installed package is not replaced. When it is outside the requested range, `bpm install` warns; remove its folder and install again to change it. bpm refuses a package whose `bpm=` range does not include this bpm, and warns about a package without `bpm.ini`, because `bpm::include` can not load it.
 
-Programs listed in a package's `[install]` section get a small wrapper in the program folder (`bpm-modules/.bin/`, `~/.bpm/.bin/` or `/usr/bin/`). Running the wrapper runs the program; sourcing it sources the program. An existing file that bpm did not make is never replaced.
+Programs listed in a package's `[install]` section, as `NAME=FILE`, get a small wrapper named NAME in the program folder (`bpm-modules/.bin/`, `~/.bpm/.bin/` or `/usr/bin/`). Running the wrapper runs FILE; sourcing it sources FILE. An existing file that bpm did not make is never replaced.
 
 
 `bpm run [SCRIPT [ARGUMENT ...]]`
@@ -71,8 +71,11 @@ Runs a script from the `[scripts]` section of the closest `bpm.ini`, in the fold
 
 Writes `SCRIPT` with the libraries it uses built in, so it runs where bpm is not installed.
 
+    mkdir -p dist                                   # The folder must exist
     bpm bundle -o dist/my-tool bin/my-tool          # Write the bundle
     bpm bundle --check -o dist/my-tool bin/my-tool  # In CI: fail if out of date
+
+The folder of `-o FILE` must exist and be writable; `bpm bundle` does not make it, and stops with an error before doing anything else when it is missing.
 
 The libraries are the `[dependencies]` of the closest `bpm.ini`, and theirs, as installed in `bpm-modules/`. The bundle is:
 
@@ -96,6 +99,8 @@ A program can also bundle the library of its own package. When the project's `bp
 
     # bin/my-tool has the line "bpm::include my-lib"
     bpm bundle -o dist/my-tool bin/my-tool
+
+`bpm::include NAME` follows the same rule when the script runs without bundling (since bpm 2.1.1), so `bin/my-tool` also works as it is, after `bpm install`. The project is the closest folder with `bpm.ini` above the script that calls `bpm::include`. When NAME is that project's `name` and it has `include=FILE`, and the script is not in its `bpm-modules` folder, `bpm::include` loads the project's `[dependencies]` from its `bpm-modules`, then `FILE`, from the project's folder, once, after checking its `bpm=` range. For any other name, or when the project has no `include=`, it searches `bpm-modules` folders and the user's and system's libraries as before.
 
 
 `bpm version`
@@ -131,7 +136,7 @@ Shows bpm's version.
 * `[dependencies]`: packages needed at run time; `bpm::include` loads them first, and `bpm bundle` builds them in.
 * `[devDependencies]`: packages needed to work on this one, such as a test framework. Not installed for packages that depend on this one, and not bundled.
 * `[scripts]`: commands for `bpm run`.
-* `[install]`: programs, as `NAME=FILE`; a wrapper named after FILE is installed.
+* `[install]`: programs, as `NAME=FILE`; the command NAME is installed and runs FILE, like `bin` in npm. Before bpm 2.1.1 the command was named after FILE's file name instead.
 
 See the [INI file] documentation for details.
 

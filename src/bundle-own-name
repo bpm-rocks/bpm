@@ -8,16 +8,10 @@
 # $3 - Folder of the script, a full path.
 # $4 - The script file.
 #
-# The script bundles the project's own library when all of these are true:
-#
-# * The project's `bpm.ini` has `name` and `include` in `[package]`.
-# * The script has a line that is only `bpm::include NAME` for that name.
-# * The script is in the project's folder or below it, but not in its
-#   `bpm-modules` folder. A script in `bpm-modules` belongs to an installed
-#   package, so NAME means the installed package there.
-#
-# Then NAME means the project itself, also when a package with the same name
-# is installed in `bpm-modules`.
+# The script bundles the project's own library when NAME means the
+# project's own library for the script's folder, by the same rule as
+# `bpm::include` (see `bpm::includeOwnName`), and the script has a line that
+# is only `bpm::include NAME` for that name.
 #
 # Returns true (0) on success, 1 when the script can not be read.
 bpm::bundleOwnName() {
@@ -28,22 +22,17 @@ bpm::bundleOwnName() {
     bpm::bundleIniValue ownName "$ownRoot" package name
     bpm::bundleIniValue ownInclude "$ownRoot" package include
     string::toLower ownName "$ownName"
+    bpm::includeOwnName ownName "$ownRoot" "$3" "$ownName" "$ownInclude"
 
-    if [[ -n "$ownName" && -n "$ownInclude" ]]; then
-        case "$3/" in
-            "$ownRoot/bpm-modules/"*) ;;
+    if [[ -n "$ownName" ]]; then
+        ownRe='^[[:space:]]*bpm::include[[:space:]]+([a-zA-Z0-9_-]+)[[:space:]]*(#.*)?$'
 
-            *)
-                ownRe='^[[:space:]]*bpm::include[[:space:]]+([a-zA-Z0-9_-]+)[[:space:]]*(#.*)?$'
-
-                while IFS= read -r ownLine || [[ -n "$ownLine" ]]; do
-                    if [[ "$ownLine" =~ $ownRe && "${BASH_REMATCH[1]}" == "$ownName" ]]; then
-                        ownResult=$ownName
-                        break
-                    fi
-                done < "$4" || return 1
-                ;;
-        esac
+        while IFS= read -r ownLine || [[ -n "$ownLine" ]]; do
+            if [[ "$ownLine" =~ $ownRe && "${BASH_REMATCH[1]}" == "$ownName" ]]; then
+                ownResult=$ownName
+                break
+            fi
+        done < "$4" || return 1
     fi
 
     local "$1" && assign::value "$1" "$ownResult"

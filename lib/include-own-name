@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+# Decides whether a script's `bpm::include NAME` means its own project's
+# library. `bpm::include` and `bpm bundle` both use this rule.
+#
+# $1 - Target variable. Set to the project's package name, or to an empty
+#      string when the project's library is not used.
+# $2 - The project's folder: the closest folder with `bpm.ini`, searching
+#      from the script's folder up. A full path.
+# $3 - The script's folder, a full path.
+# $4 - The project's package name, `name` in `[package]`, in lowercase.
+# $5 - The project's include file, `include` in `[package]`.
+#
+# `bpm::include NAME`, with NAME from $1, means the project's own library
+# when all of these are true:
+#
+# * The project's `bpm.ini` has `name` and `include` in `[package]`.
+# * The script is in the project's folder or below it, but not in its
+#   `bpm-modules` folder. A script in `bpm-modules` belongs to an installed
+#   package, so NAME means the installed package there.
+#
+# Then NAME means the project itself, also when a package with the same name
+# is installed in `bpm-modules`.
+#
+# Returns nothing.
+bpm::includeOwnName() {
+    local bpmOwnResult
+
+    bpmOwnResult=""
+
+    if [[ -n "$4" && -n "$5" ]]; then
+        case "$3/" in
+            "${2%/}/bpm-modules/"*) ;;
+
+            "${2%/}/"*)
+                bpmOwnResult=$4
+                ;;
+        esac
+    fi
+
+    printf -v "$1" '%s' "$bpmOwnResult"
+}

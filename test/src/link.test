@@ -81,6 +81,65 @@ unittest::case::program-wrapper-is-written() {
     [[ "$output" == "ran: a b" ]]
 }
 
+unittest::case::program-wrapper-is-named-after-name() {
+    local output
+
+    # NAME=FILE installs the command NAME, which runs FILE, like npm's bin.
+    # Keys are not case sensitive, so the command is in lowercase.
+    bpmTest::write modules/sample/bin/sample.sh $'#!/usr/bin/env bash\necho "ran: $*"'
+    chmod 755 modules/sample/bin/sample.sh
+    parseIni $'[install]\nMy-Tool=bin/sample.sh'
+    bpm::linkPrograms modules bin sample "$TEST_PREFIX" || return 1
+    [[ -x bin/my-tool ]] || return 1
+    [[ "$(echo bin/*)" == "bin/my-tool" ]] || return 1
+    output=$(bin/my-tool "a b") || return 1
+    [[ "$output" == "ran: a b" ]]
+}
+
+unittest::case::program-wrapper-name-equals-file() {
+    local output
+
+    bpmTest::write modules/sample/tool $'#!/usr/bin/env bash\necho "tool ran"'
+    chmod 755 modules/sample/tool
+    parseIni $'[install]\ntool=tool'
+    bpm::linkPrograms modules bin sample "$TEST_PREFIX" || return 1
+    output=$(bin/tool) || return 1
+    [[ "$output" == "tool ran" ]] || return 1
+    [[ "$(echo bin/*)" == "bin/tool" ]]
+}
+
+unittest::case::program-wrapper-file-in-subfolder() {
+    local output
+
+    # The same file name in a subfolder, and two commands for one file.
+    bpmTest::write modules/sample/bin/tool $'#!/usr/bin/env bash\necho "sub ran: $*"'
+    chmod 755 modules/sample/bin/tool
+    parseIni $'[install]\ntool=bin/tool\nother=bin/tool'
+    bpm::linkPrograms modules bin sample "$TEST_PREFIX" || return 1
+    output=$(bin/tool x) || return 1
+    [[ "$output" == "sub ran: x" ]] || return 1
+    output=$(bin/other y) || return 1
+    [[ "$output" == "sub ran: y" ]] || return 1
+    [[ "$(echo bin/*)" == "bin/other bin/tool" ]]
+}
+
+unittest::case::program-invalid-name-is-refused() {
+    local name
+
+    bpmTest::write modules/sample/bin/sample "#!/bin/sh"
+
+    # shellcheck disable=SC2016
+    for name in ../evil sub/evil .hidden -flag '$(touch pwned)' 'a b'; do
+        ini::remove "$TEST_PREFIX"
+        ini::prefix TEST_PREFIX
+        parseIni "$(printf '[install]\n%s=bin/sample' "$name")"
+        bpm::linkPrograms modules bin sample "$TEST_PREFIX" 2> /dev/null && return 1
+    done
+
+    [[ ! -e evil && ! -e bin/evil && ! -e bin/sub && ! -e pwned ]] || return 1
+    [[ "$(echo bin/* bin/.[!.]*)" == "bin/* bin/.[!.]*" ]]
+}
+
 unittest::case::program-wrapper-sources-or-runs() {
     local output
 
