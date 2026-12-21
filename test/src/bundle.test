@@ -1,0 +1,790 @@
+#!/usr/bin/env bash
+# bpm, the set up and the fixtures are found at run time. unittest calls the
+# test cases, and the tests replace functions with stubs (SC2317 is the older
+# ShellCheck name of SC2329).
+# shellcheck disable=SC1091,SC2317,SC2329
+. bpm
+bpm::include unittest
+unittest::run
+
+unittest::setup() {
+    . ../setup ../..
+    mkdir project
+    cd project || exit 1
+}
+
+unittest::teardown() {
+    bpmTest::teardown
+}
+
+# Makes an installed package in project/bpm-modules. Its library sets a
+# variable named after the package and records the load order in LOADED.
+#
+# $1 - Package name.
+# $2 - Package's dependencies, one "name=*" per line. Optional.
+# $3 - Extra lines for bpm.ini. Optional.
+makeModule() {
+    bpmTest::write "bpm-modules/$1/bpm.ini" "[package]
+name=$1
+version=1.0.$RANDOM
+include=lib$1
+${3-}
+[dependencies]
+${2-}"
+    bpmTest::write "bpm-modules/$1/lib$1" "#!/usr/bin/env bash
+. bpm
+LOADED=\"\${LOADED-}$1 \""
+}
+
+# Resolves the project's dependencies into RESOLVED as one string.
+resolve() {
+    local list
+
+    bpm::bundleResolve list "$PWD/bpm.ini" "$PWD/bpm-modules" || return 1
+    RESOLVED="${list[*]-}"
+}
+
+unittest::case::resolve-chain() {
+    bpmTest::write bpm.ini $'[dependencies]\na=*'
+    makeModule a "b=*"
+    makeModule b "c=*"
+    makeModule c
+    resolve || return 1
+    [[ "$RESOLVED" == "c b a" ]]
+}
+
+unittest::case::resolve-diamond() {
+    # a needs b and c; both need d. d is bundled once, before b and c.
+    bpmTest::write bpm.ini $'[dependencies]\na=*\nd=*'
+    makeModule a $'b=*\nc=*'
+    makeModule b "d=*"
+    makeModule c "d=*"
+    makeModule d
+    resolve || return 1
+    [[ "$RESOLVED" == "d b c a" ]]
+}
+
+unittest::case::resolve-keeps-listed-order() {
+    bpmTest::write bpm.ini $'[dependencies]\nzebra=*\napple=*'
+    makeModule zebra
+    makeModule apple
+    resolve || return 1
+    [[ "$RESOLVED" == "zebra apple" ]]
+}
+
+unittest::case::resolve-lowercases-names() {
+    bpmTest::write bpm.ini $'[dependencies]\nMixed=*'
+    makeModule mixed
+    resolve || return 1
+    [[ "$RESOLVED" == "mixed" ]]
+}
+
+unittest::case::resolve-excludes-dev-dependencies() {
+    bpmTest::write bpm.ini $'[dependencies]\na=*\n[devDependencies]\ndev=*'
+    makeModule a "" $'[devDependencies]\nadev=*'
+    makeModule dev
+
+    # adev is not installed. Following it would be an error.
+    resolve || return 1
+    [[ "$RESOLVED" == "a" ]]
+}
+
+unittest::case::resolve-no-dependencies() {
+    bpmTest::write bpm.ini $'[package]\nname=x'
+    resolve || return 1
+    [[ -z "$RESOLVED" ]]
+}
+
+unittest::case::resolve-cycle-is-an-error() {
+    local output
+
+    bpmTest::write bpm.ini $'[dependencies]\na=*'
+    makeModule a "b=*"
+    makeModule b "c=*"
+    makeModule c "b=*"
+    output=$(resolve 2>&1) && return 1
+    [[ "$output" == *"Dependency cycle: b -> c -> b"* ]]
+}
+
+unittest::case::resolve-self-cycle-is-an-error() {
+    local output
+
+    bpmTest::write bpm.ini $'[dependencies]\na=*'
+    makeModule a "a=*"
+    output=$(resolve 2>&1) && return 1
+    [[ "$output" == *"Dependency cycle: a -> a"* ]]
+}
+
+unittest::case::resolve-missing-dependency-is-an-error() {
+    local output
+
+    bpmTest::write bpm.ini $'[dependencies]\na=*'
+    makeModule a "missing=*"
+    output=$(resolve 2>&1) && return 1
+    [[ "$output" == *"Dependency missing (needed by a) is not installed"* ]]
+}
+
+unittest::case::resolve-missing-ok() {
+    local list
+
+    bpmTest::write bpm.ini $'[dependencies]\na=*\ngone=*'
+    makeModule a "missing=*"
+    bpm::bundleResolve list "$PWD/bpm.ini" "$PWD/bpm-modules" missing-ok || return 1
+    [[ "${list[*]}" == "a" ]]
+}
+
+unittest::case::resolve-invalid-name-is-an-error() {
+    bpmTest::write bpm.ini $'[dependencies]\n../evil=*'
+    resolve 2> /dev/null && return 1
+
+    return 0
+}
+
+# Writes the script used by the generate tests.
+#
+# $1 - Contents.
+writeScript() {
+    bpmTest::write script "$1"
+}
+
+unittest::case::generate-replaces-bpm-line() {
+    local output
+
+    bpmTest::write bpm.ini $'[dependencies]\na=*'
+    makeModule a "b=*"
+    makeModule b
+    writeScript $'#!/bin/bash\nset -u\n. bpm\nbpm::include a\necho "loaded: $LOADED"'
+    output=$(bpm::bundleGenerate bpm-modules script b a) || return 1
+
+    # The #! line comes first, then the header, then the script.
+    [[ "$output" == '#!/bin/bash'$'\n''# Bundled with "bpm bundle".'* ]] || return 1
+    [[ "$output" == *$'set -u\n# --- bpm bundle: loader ---'* ]] || return 1
+    [[ "$output" == *$'end of bundled libraries ---\nbpm::include a\n'* ]] || return 1
+
+    # No line loads bpm any more.
+    ! grep -Eq '^[[:space:]]*(\.|source)[[:space:]]+bpm' <<< "$output"
+}
+
+unittest::case::generate-runs-in-order() {
+    local output
+
+    bpmTest::write bpm.ini $'[dependencies]\na=*'
+    makeModule a "b=*"
+    makeModule b
+    writeScript $'#!/bin/bash\n. bpm\nbpm::include a\nbpm::include b\necho "loaded: $LOADED"'
+    bpm::bundleGenerate bpm-modules script b a > bundle || return 1
+    output=$(env -i PATH=/usr/bin:/bin "$BASH" bundle) || return 1
+    [[ "$output" == "loaded: b a " ]]
+}
+
+unittest::case::generate-sets-include-markers() {
+    bpmTest::write bpm.ini $'[dependencies]\nmy-lib=*'
+    makeModule my-lib
+    writeScript $'. bpm'
+    bpm::bundleGenerate bpm-modules script my-lib > bundle || return 1
+    grep -q '^bpm_include_my_lib=bundled$' bundle
+}
+
+unittest::case::generate-without-bpm-line() {
+    local output
+
+    makeModule a
+    writeScript $'echo "loaded: $LOADED"'
+    output=$(bpm::bundleGenerate bpm-modules script a) || return 1
+
+    # No #! line, so the header is first and the libraries come before the
+    # script.
+    [[ "$output" == '# Bundled with "bpm bundle".'* ]] || return 1
+    [[ "$output" == *$'end of bundled libraries ---\necho "loaded: $LOADED"' ]] || return 1
+    output=$(env -i PATH=/usr/bin:/bin "$BASH" -c "$output") || return 1
+    [[ "$output" == "loaded: a " ]]
+}
+
+unittest::case::generate-removes-later-bpm-lines() {
+    local count
+
+    makeModule a
+    writeScript $'#!/bin/bash\n. bpm\n  source bpm  # again\necho done'
+    bpm::bundleGenerate bpm-modules script a > bundle || return 1
+    count=$(grep -c 'bpm bundle: loader' bundle)
+    [[ "$count" == 1 ]] || return 1
+    ! grep -q 'source bpm' bundle
+}
+
+unittest::case::generate-keeps-last-line-without-newline() {
+    makeModule a
+    printf '#!/bin/bash\n. bpm\necho last' > script
+    bpm::bundleGenerate bpm-modules script a > bundle || return 1
+    [[ "$(tail -n 1 bundle)" == "echo last" ]]
+}
+
+unittest::case::generate-header() {
+    local output
+
+    makeModule a
+    makeModule b
+    makeModule c
+    bpm::writeSourceRecord bpm-modules/a "*" "https://example.com/a.tar.gz" "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    bpm::writeSourceRecord bpm-modules/b "../b" "" ""
+    sed -i.bak 's/^version=.*/version=2.3.4/' bpm-modules/a/bpm.ini
+    writeScript $'. bpm'
+    output=$(bpm::bundleGenerate bpm-modules script a b c) || return 1
+    [[ "$output" == *$'#   a 2.3.4\n#     source: https://example.com/a.tar.gz\n#     sha256: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\n'* ]] || return 1
+    [[ "$output" == *$'#     source: ../b\n#     sha256: unknown\n'* ]] || return 1
+    [[ "$output" == *$'#   c 1.0.'*$'\n#     source: unknown (no .bpm-source; installed before bpm 1.2.0)\n#     sha256: unknown\n'* ]]
+}
+
+unittest::case::generate-is-deterministic() {
+    local first second
+
+    makeModule a
+    writeScript $'#!/bin/bash\n. bpm\necho hi'
+    first=$(bpm::bundleGenerate bpm-modules script a) || return 1
+    second=$(bpm::bundleGenerate "$PWD/bpm-modules" "$PWD/script" a) || return 1
+
+    # Paths are not in the output.
+    [[ "$first" == "$second" ]] || return 1
+    [[ "$first" != *"$TEST_TMP"* ]]
+}
+
+unittest::case::generate-missing-include-file() {
+    makeModule a
+    rm bpm-modules/a/liba
+    writeScript $'. bpm'
+    bpm::bundleGenerate bpm-modules script a > /dev/null 2>&1 && return 1
+
+    return 0
+}
+
+unittest::case::generate-include-outside-package() {
+    makeModule a
+    sed -i.bak 's|^include=.*|include=../b/libb|' bpm-modules/a/bpm.ini
+    makeModule b
+    writeScript $'. bpm'
+    bpm::bundleGenerate bpm-modules script a > /dev/null 2>&1 && return 1
+
+    return 0
+}
+
+unittest::case::generate-package-without-include() {
+    makeModule a
+    sed -i.bak '/^include=/d' bpm-modules/a/bpm.ini
+    writeScript $'. bpm'
+    bpm::bundleGenerate bpm-modules script a > bundle || return 1
+    grep -q 'a has no include file' bundle || return 1
+    ! grep -q '^bpm_include_a=' bundle
+}
+
+unittest::case::generate-rejects-names-include-can-not-load() {
+    makeModule a.b
+    writeScript $'. bpm'
+    bpm::bundleGenerate bpm-modules script a.b > /dev/null 2>&1 && return 1
+
+    return 0
+}
+
+# Runs code in a clean shell after loading only the bundle loader.
+#
+# $1 - Code.
+runLoader() {
+    env -i PATH=/usr/bin:/bin "$BASH" -c "$(bpm::bundleLoader)"$'\n'"$1"
+}
+
+unittest::case::loader-bundled-library() {
+    runLoader 'bpm_include_my_lib=bundled; bpm::include my-lib'
+}
+
+unittest::case::loader-library-not-bundled() {
+    local output
+
+    output=$(runLoader 'bpm::include other; echo "status $?"' 2>&1) || return 1
+    [[ "$output" == *"BPM include not bundled: other"* ]] || return 1
+    [[ "$output" == *"status 1" ]]
+}
+
+unittest::case::loader-no-name() {
+    local output
+
+    output=$(runLoader 'bpm::include; echo "status $?"' 2> /dev/null) || return 1
+    [[ "$output" == "status 2" ]]
+}
+
+unittest::case::loader-does-not-evaluate-names() {
+    local output
+
+    # shellcheck disable=SC2016
+    output=$(runLoader 'x=(1); bpm::include "x[\$(touch evil)]"; echo "status $?"' 2> /dev/null) || return 1
+    [[ "$output" == "status 1" ]] || return 1
+    [[ ! -e evil ]]
+}
+
+unittest::case::loader-is-sourced() {
+    local output
+
+    echo 'if bpm::isSourced; then echo sourced; else echo run; fi' > check
+    output=$(runLoader '. ./check; bpm::isSourced || echo top') || return 1
+    [[ "$output" == $'sourced\ntop' ]]
+}
+
+unittest::case::check-includes-warns() {
+    local output
+
+    makeModule a
+    echo "bpm::include a" >> bpm-modules/a/liba
+    writeScript $'. bpm\nbpm::include a\n  bpm::include missing || exit\n# bpm::include comment'
+    output=$(bpm::bundleCheckIncludes bpm-modules script a 2>&1) || return 1
+    [[ "$output" == "WARN: script includes missing, which is not a dependency in bpm.ini. It will fail when the bundle runs." ]]
+}
+
+# The command line.
+
+# Makes a project with one library, a, and a script that uses it.
+makeProject() {
+    bpmTest::write bpm.ini $'[dependencies]\na=*'
+    makeModule a
+    mkdir -p "sub dir"
+    bpmTest::write "sub dir/script" $'#!/usr/bin/env bash\n. bpm\nbpm::include a\necho "loaded: $LOADED"'
+}
+
+unittest::case::command-writes-to-stdout() {
+    local output
+
+    makeProject
+    cd / || return 1
+
+    # The project is found from the script's folder.
+    output=$(bpm bundle "$TEST_TMP/project/sub dir/script") || return 1
+    [[ "$output" == '#!/usr/bin/env bash'$'\n''# Bundled'* ]] || return 1
+    output=$(env -i PATH=/usr/bin:/bin "$BASH" -c "$output") || return 1
+    [[ "$output" == "loaded: a " ]]
+}
+
+unittest::case::command-writes-output-file() {
+    local output
+
+    makeProject
+    echo "old" > "out file"
+    bpm bundle -o "out file" "sub dir/script" > stdout || return 1
+    [[ ! -s stdout ]] || return 1
+    [[ -x "out file" ]] || return 1
+    output=$(env -i PATH=/usr/bin:/bin "$BASH" "out file") || return 1
+    [[ "$output" == "loaded: a " ]] || return 1
+
+    # No temporary files are left.
+    [[ "$(echo .bpm-bundle*)" == ".bpm-bundle*" ]]
+}
+
+unittest::case::command-failure-keeps-output-file() {
+    makeProject
+    echo "old" > out
+    rm bpm-modules/a/liba
+    bpm bundle --output out "sub dir/script" 2> /dev/null && return 1
+    [[ "$(cat out)" == "old" ]] || return 1
+    [[ "$(echo .bpm-bundle*)" == ".bpm-bundle*" ]]
+}
+
+unittest::case::command-check() {
+    local output
+
+    makeProject
+    bpm bundle -o out "sub dir/script" || return 1
+    bpm bundle --check -o out "sub dir/script" || return 1
+
+    # Change the script: the check fails and shows the difference.
+    echo "echo more" >> "sub dir/script"
+    cp out before
+    output=$(bpm bundle --check -o out "sub dir/script" 2>&1) && return 1
+    [[ "$output" == *"out is out of date"* ]] || return 1
+    [[ "$output" == *"+echo more"* ]] || return 1
+
+    # --check never writes.
+    cmp -s out before
+}
+
+unittest::case::command-check-missing-file() {
+    makeProject
+    bpm bundle --check -o out "sub dir/script" 2> /dev/null && return 1
+    [[ ! -e out ]]
+}
+
+unittest::case::command-check-needs-output() {
+    makeProject
+    bpm bundle --check "sub dir/script" > /dev/null 2>&1 && return 1
+
+    return 0
+}
+
+unittest::case::command-check-diff-is-short() {
+    local output
+
+    makeProject
+    bpm bundle -o out "sub dir/script" || return 1
+    seq 1 100 >> "sub dir/script"
+    output=$(bpm bundle --check -o out "sub dir/script" 2>&1) && return 1
+    [[ "$output" == *"more lines of differences"* ]]
+}
+
+unittest::case::command-reads-stdin() {
+    local output
+
+    makeProject
+    cd "sub dir" || return 1
+    output=$(echo $'. bpm\necho "loaded: $LOADED"' | bpm bundle -) || return 1
+    output=$(env -i PATH=/usr/bin:/bin "$BASH" -c "$output") || return 1
+    [[ "$output" == "loaded: a " ]]
+}
+
+unittest::case::command-errors() {
+    makeProject
+    bpm bundle > /dev/null 2>&1 && return 1
+    bpm bundle "sub dir/script" "sub dir/script" > /dev/null 2>&1 && return 1
+    bpm bundle --nope "sub dir/script" > /dev/null 2>&1 && return 1
+    bpm bundle -o > /dev/null 2>&1 && return 1
+    bpm bundle missing-script > /dev/null 2>&1 && return 1
+
+    return 0
+}
+
+unittest::case::command-without-bpm-ini() {
+    local output
+
+    echo ". bpm" > "$TEST_TMP/script"
+    output=$(bpm bundle "$TEST_TMP/script" 2>&1) && return 1
+    [[ "$output" == *"No bpm.ini file found"* ]]
+}
+
+unittest::case::command-missing-dependency() {
+    local output
+
+    makeProject
+    rm -r bpm-modules/a
+    output=$(bpm bundle "sub dir/script" 2>&1) && return 1
+    [[ "$output" == *"Dependency a"*"is not installed"* ]]
+}
+
+unittest::case::command-dash-dash() {
+    makeProject
+    cp "sub dir/script" ./-script
+    bpm bundle -- -script > /dev/null
+}
+
+# --update
+
+unittest::case::update-reinstalls-runtime-dependencies() {
+    local output
+
+    bpmTest::write bpm.ini $'[dependencies]\na=../a-source\n[devDependencies]\ndev=*'
+    makeModule a "b=*"
+    makeModule b
+    makeModule dev
+    bpmTest::write bpm-modules/.include/a "old"
+    INSTALLS=""
+
+    # Record what is installed instead of downloading it.
+    bpm::installPackage() {
+        echo "Installing $3"
+        INSTALLS="$INSTALLS$3=$4 "
+        makeModule "$3"
+        sed -i.bak 's/^version=.*/version=9.9.9/' "$1/$3/bpm.ini"
+
+        if [[ "$3" == a ]]; then
+            bpm::installPackage "$1" "$2" b "*"
+        fi
+    }
+
+    bpm::bundleUpdate "$PWD/bpm.ini" "$PWD/bpm-modules" > stdout 2> /dev/null || return 1
+
+    # Installation messages do not go to stdout.
+    [[ ! -s stdout ]] || return 1
+    [[ "$INSTALLS" == "a=../a-source b=* " ]] || return 1
+    grep -q '^version=9.9.9' bpm-modules/a/bpm.ini || return 1
+    grep -q '^version=9.9.9' bpm-modules/b/bpm.ini || return 1
+    ! grep -q '^version=9.9.9' bpm-modules/dev/bpm.ini || return 1
+    [[ "$(echo bpm-modules/.bpm-update*)" == "bpm-modules/.bpm-update*" ]] || return 1
+
+    # Through the command, the bundle has the new versions.
+    bpmTest::write script $'. bpm'
+    output=$(bpm bundle --update script 2> /dev/null) || return 1
+    [[ "$output" == *"#   a 9.9.9"* ]]
+}
+
+unittest::case::update-failure-restores-packages() {
+    bpmTest::write bpm.ini $'[dependencies]\na=*'
+    makeModule a "b=*"
+    makeModule b
+    bpmTest::write bpm-modules/.include/a "old include"
+
+    bpm::installPackage() {
+        mkdir -p "$1/$3"
+        echo "partial" > "$1/$3/partial"
+        echo "new include" > "$1/.include/$3"
+
+        return 1
+    }
+
+    bpm::bundleUpdate "$PWD/bpm.ini" "$PWD/bpm-modules" > /dev/null 2>&1 && return 1
+    [[ -f bpm-modules/a/liba && ! -e bpm-modules/a/partial ]] || return 1
+    [[ -f bpm-modules/b/libb ]] || return 1
+    [[ "$(cat bpm-modules/.include/a)" == "old include" ]] || return 1
+    [[ "$(echo bpm-modules/.bpm-update*)" == "bpm-modules/.bpm-update*" ]]
+}
+
+unittest::case::update-installs-missing-packages() {
+    bpmTest::write bpm.ini $'[dependencies]\na=*'
+    INSTALLS=""
+
+    bpm::installPackage() {
+        INSTALLS="$INSTALLS$3 "
+        makeModule "$3"
+    }
+
+    bpm::bundleUpdate "$PWD/bpm.ini" "$PWD/bpm-modules" > /dev/null 2>&1 || return 1
+    [[ "$INSTALLS" == "a " ]]
+}
+
+# Where packages come from.
+
+unittest::case::source-record-round-trip() {
+    local value
+
+    mkdir pkg
+    bpm::writeSourceRecord pkg "*" "https://example.com/x.tar.gz" "abc" || return 1
+    bpm::readSourceRecord value pkg spec
+    [[ "$value" == "*" ]] || return 1
+    bpm::readSourceRecord value pkg url
+    [[ "$value" == "https://example.com/x.tar.gz" ]] || return 1
+    bpm::readSourceRecord value pkg sha256
+    [[ "$value" == "abc" ]] || return 1
+    bpm::writeSourceRecord pkg "a"$'\n'"sha256=forged" "" "" || return 1
+    bpm::readSourceRecord value pkg sha256
+    [[ -z "$value" ]] || return 1
+    bpm::readSourceRecord value missing-folder spec
+    [[ -z "$value" ]]
+}
+
+unittest::case::sha256() {
+    local value
+
+    printf 'abc' > file
+    value=$(bpm::sha256 file) || return 1
+    [[ "$value" == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad" ]]
+}
+
+unittest::case::sha256-without-tools() {
+    printf 'abc' > file
+    PATH=/nowhere bpm::sha256 file > /dev/null && return 1
+
+    return 0
+}
+
+unittest::case::install-records-archive-checksum() {
+    local expected value
+
+    mkdir -p archive/sample-master
+    bpmTest::write archive/sample-master/bpm.ini $'[package]\nname=sample'
+    tar czf sample.tar.gz -C archive sample-master
+    expected=$(bpm::sha256 sample.tar.gz) || return 1
+    bpm::installPackage "$PWD/modules" "$PWD/modules/.bin" sample "$PWD/sample.tar.gz" > /dev/null || return 1
+    bpm::readSourceRecord value modules/sample sha256
+    [[ "$value" == "$expected" ]] || return 1
+    bpm::readSourceRecord value modules/sample spec
+    [[ "$value" == "$PWD/sample.tar.gz" ]]
+}
+
+unittest::case::install-records-registry-url() {
+    local value
+
+    mkdir -p archive/sample-master
+    bpmTest::write archive/sample-master/bpm.ini $'[package]\nname=sample'
+    tar czf sample.tar.gz -C archive sample-master
+
+    bpm::getUrl() {
+        case "$1" in
+            */registry/*)
+                printf '[sample]\ndownloadUrl=https://example.invalid/sample.tar.gz\n'
+                ;;
+
+            *)
+                cat "$TEST_TMP/project/sample.tar.gz"
+                ;;
+        esac
+    }
+
+    bpm::installPackage "$PWD/modules" "$PWD/modules/.bin" sample "*" > /dev/null || return 1
+    bpm::readSourceRecord value modules/sample url
+    [[ "$value" == "https://example.invalid/sample.tar.gz" ]] || return 1
+    bpm::readSourceRecord value modules/sample sha256
+    [[ "${#value}" == 64 ]]
+}
+
+unittest::case::install-records-http-url() {
+    local value
+
+    mkdir -p archive/sample-master
+    bpmTest::write archive/sample-master/bpm.ini $'[package]\nname=sample'
+    tar czf sample.tar.gz -C archive sample-master
+
+    bpm::getUrl() {
+        cat "$TEST_TMP/project/sample.tar.gz"
+    }
+
+    bpm::installPackage "$PWD/modules" "$PWD/modules/.bin" sample "https://example.invalid/s.tgz" > /dev/null || return 1
+    bpm::readSourceRecord value modules/sample url
+    [[ "$value" == "https://example.invalid/s.tgz" ]]
+}
+
+unittest::case::install-records-directory() {
+    local value
+
+    bpmTest::write source/bpm.ini $'[package]\nname=sample'
+    bpm::installPackage "$PWD/modules" "$PWD/modules/.bin" sample "$PWD/source" > /dev/null || return 1
+    bpm::readSourceRecord value modules/sample spec
+    [[ "$value" == "$PWD/source" ]] || return 1
+    bpm::readSourceRecord value modules/sample sha256
+    [[ -z "$value" ]]
+}
+
+unittest::case::dirname() {
+    local dir
+
+    bpm::bundleDirname dir "a/b/c"
+    [[ "$dir" == "a/b" ]] || return 1
+    bpm::bundleDirname dir "-c"
+    [[ "$dir" == "." ]] || return 1
+    bpm::bundleDirname dir "/c"
+    [[ "$dir" == "/" ]]
+}
+
+# Security: symbolic links and secrets.
+
+unittest::case::source-record-does-not-follow-links() {
+    local value
+
+    mkdir pkg outside
+    echo "keep" > outside/file
+    ln -s ../outside/file pkg/.bpm-source
+    bpm::writeSourceRecord pkg "*" "" "" || return 1
+    [[ "$(cat outside/file)" == "keep" ]] || return 1
+    [[ -f pkg/.bpm-source && ! -L pkg/.bpm-source ]] || return 1
+
+    # A link to a folder is replaced too, not written into.
+    rm pkg/.bpm-source
+    ln -s ../outside pkg/.bpm-source
+    bpm::writeSourceRecord pkg "*" "" "" || return 1
+    [[ "$(echo outside/*)" == "outside/file" ]] || return 1
+    [[ ! -L pkg/.bpm-source ]] || return 1
+    [[ "$(echo pkg/.bpm-source.*)" == "pkg/.bpm-source.*" ]] || return 1
+
+    # A link is never read.
+    rm pkg/.bpm-source
+    echo "spec=secret" > outside/file
+    ln -s ../outside/file pkg/.bpm-source
+    bpm::readSourceRecord value pkg spec
+    [[ -z "$value" ]]
+}
+
+unittest::case::install-replaces-linked-source-record() {
+    mkdir -p archive/sample-master outside
+    echo "keep" > outside/file
+    bpmTest::write archive/sample-master/bpm.ini $'[package]\nname=sample'
+    ln -s "$PWD/outside/file" archive/sample-master/.bpm-source
+    tar czf sample.tar.gz -C archive sample-master
+    bpm::installPackage "$PWD/modules" "$PWD/modules/.bin" sample "$PWD/sample.tar.gz" > /dev/null || return 1
+    [[ "$(cat outside/file)" == "keep" ]] || return 1
+    grep -q '^sha256=' modules/sample/.bpm-source
+}
+
+unittest::case::public-url() {
+    local url
+
+    bpm::publicUrl url "https://user:p%40ss@example.com:8443/a/b.tar.gz?token=x&y=1#frag"
+    [[ "$url" == "https://example.com:8443/a/b.tar.gz" ]] || return 1
+    bpm::publicUrl url "https://u@example.com"
+    [[ "$url" == "https://example.com" ]] || return 1
+    bpm::publicUrl url "https://example.com/a@b/c"
+    [[ "$url" == "https://example.com/a@b/c" ]] || return 1
+    bpm::publicUrl url "../local@dir"
+    [[ "$url" == "../local@dir" ]] || return 1
+    bpm::publicUrl url "*"
+    [[ "$url" == "*" ]]
+}
+
+unittest::case::install-records-url-without-secrets() {
+    local value
+
+    mkdir -p archive/sample-master
+    bpmTest::write archive/sample-master/bpm.ini $'[package]\nname=sample'
+    tar czf sample.tar.gz -C archive sample-master
+
+    bpm::getUrl() {
+        cat "$TEST_TMP/project/sample.tar.gz"
+    }
+
+    bpm::installPackage "$PWD/modules" "$PWD/modules/.bin" sample "https://user:pass@example.invalid/s.tgz?token=abc" > /dev/null || return 1
+    bpm::readSourceRecord value modules/sample url
+    [[ "$value" == "https://example.invalid/s.tgz" ]] || return 1
+    bpm::readSourceRecord value modules/sample spec
+    [[ "$value" == "https://example.invalid/s.tgz" ]] || return 1
+    ! grep -Eq 'pass|token' modules/sample/.bpm-source
+}
+
+unittest::case::header-hides-secrets-in-old-records() {
+    local output
+
+    makeModule a
+    printf 'url=https://user:pass@example.com/a.tgz?token=abc\n' > bpm-modules/a/.bpm-source
+    writeScript $'. bpm'
+    output=$(bpm::bundleGenerate bpm-modules script a) || return 1
+    [[ "$output" == *"#     source: https://example.com/a.tgz"$'\n'* ]] || return 1
+    [[ "$output" != *pass* && "$output" != *token* ]]
+}
+
+unittest::case::is-inside-package() {
+    mkdir -p pkg/sub outside
+    echo x > pkg/lib
+    echo x > pkg/sub/lib
+    echo secret > outside/secret
+    ln -s ../outside/secret pkg/link
+    ln -s lib pkg/inner-link
+    ln -s ../outside pkg/dirlink
+    bpm::isInsidePackage pkg lib || return 1
+    bpm::isInsidePackage pkg sub/lib || return 1
+    bpm::isInsidePackage pkg link && return 1
+    bpm::isInsidePackage pkg inner-link && return 1
+    bpm::isInsidePackage pkg dirlink/secret && return 1
+    bpm::isInsidePackage pkg ../outside/secret && return 1
+    bpm::isInsidePackage pkg missing && return 1
+
+    # The package folder itself may be a link.
+    ln -s pkg pkg-link
+    bpm::isInsidePackage pkg-link sub/lib
+}
+
+unittest::case::generate-rejects-linked-include() {
+    local output
+
+    mkdir outside
+    echo "SECRET CONTENT" > outside/secret
+    makeModule a
+    rm bpm-modules/a/liba
+    ln -s "$PWD/outside/secret" bpm-modules/a/liba
+    bpmTest::write bpm.ini $'[dependencies]\na=*'
+    writeScript $'. bpm'
+    output=$(bpm bundle script 2>&1) && return 1
+    [[ "$output" != *"SECRET CONTENT"* ]] || return 1
+    [[ "$output" == *"symbolic link"* ]]
+}
+
+unittest::case::generate-rejects-include-in-linked-folder() {
+    local output
+
+    mkdir outside
+    echo "SECRET CONTENT" > outside/secret
+    makeModule a
+    ln -s "$PWD/outside" bpm-modules/a/lib
+    sed -i.bak 's|^include=.*|include=lib/secret|' bpm-modules/a/bpm.ini
+    bpmTest::write bpm.ini $'[dependencies]\na=*'
+    writeScript $'. bpm'
+    output=$(bpm bundle script 2>&1) && return 1
+    [[ "$output" != *"SECRET CONTENT"* ]]
+}

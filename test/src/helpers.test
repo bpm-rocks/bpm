@@ -162,6 +162,23 @@ unittest::case::version() {
     [[ "$output" == *"BPM_VERSION=1.2.3"* ]]
 }
 
+unittest::case::version-without-build-date() {
+    local output
+
+    output=$(BPM_VERSION=1.2.3 BPM_BUILD_DATE="" bpm::version) || return 1
+    [[ "$output" == "# BPM - Bash Package Manager, version 1.2.3"$'\n'* ]] || return 1
+    [[ "$output" == *"BPM_BUILD_DATE=''"* ]]
+}
+
+unittest::case::help-bundle() {
+    local output
+
+    output=$(bpm::help) || return 1
+    [[ "$output" == *"bundle [--update] [--check] [-o FILE] SCRIPT"* ]] || return 1
+    output=$(bpm::help bundle) || return 1
+    [[ "$output" == "bpm bundle "* ]]
+}
+
 unittest::case::command-required() {
     local result
 
@@ -191,10 +208,16 @@ unittest::case::command-dispatch() {
         echo "run called: $*"
     }
 
+    bpm::bundle() {
+        echo "bundle called: $*"
+    }
+
     output=$(bpm version) || return 1
     [[ "$output" == "version called" ]] || return 1
     output=$(bpm install -g "a b") || return 1
     [[ "$output" == "install called: -g a b" ]] || return 1
     output=$(bpm run test x) || return 1
-    [[ "$output" == "run called: test x" ]]
+    [[ "$output" == "run called: test x" ]] || return 1
+    output=$(bpm bundle -o "a b" c) || return 1
+    [[ "$output" == "bundle called: -o a b c" ]]
 }

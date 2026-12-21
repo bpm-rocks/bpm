@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+# Finds every runtime dependency of a project and puts them in load order:
+# each package comes after all of the packages it depends on. Starts with the
+# `[dependencies]` of the project's `bpm.ini`, then reads the `bpm.ini` of
+# each installed package. `[devDependencies]` are not followed.
+#
+# $1 - Target variable for the array of package names.
+# $2 - The project's `bpm.ini` file.
+# $3 - Modules folder where the packages are installed, usually
+#      `bpm-modules` next to `bpm.ini`.
+# $4 - Set to `missing-ok` to skip packages that are not installed instead
+#      of failing. Optional.
+#
+# Packages are visited in the order they are listed, so the result is the
+# same every time for the same files.
+#
+# Returns true (0) on success. Returns 1 when a dependency is not installed,
+# when there is a dependency cycle, or when a name is invalid. An error
+# message is written to stderr.
+bpm::bundleResolve() {
+    local resolveDep resolveDeps resolveMissingOk resolveOrder resolveStack
+
+    # bpm::bundleVisit uses and changes these.
+    # shellcheck disable=SC2034
+    resolveStack=()
+    # shellcheck disable=SC2034
+    resolveMissingOk=${4-}
+    resolveOrder=()
+    bpm::bundleDependencies resolveDeps "$2" || return 1
+
+    for resolveDep in ${resolveDeps[@]+"${resolveDeps[@]}"}; do
+        bpm::bundleVisit "$3" "$resolveDep" "${2}" || return 1
+    done
+
+    local "$1" && assign::array "$1" ${resolveOrder[@]+"${resolveOrder[@]}"}
+}

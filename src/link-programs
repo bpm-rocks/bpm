@@ -12,8 +12,9 @@
 # a global install.
 #
 # Returns true (0) on success or when there are no programs. Returns 1 when
-# a program is outside the package, does not exist, would replace a file
-# that bpm did not generate, or the wrapper can not be written.
+# a program is outside the package (also through a symbolic link), does
+# not exist, would replace a file that bpm did not generate, or the wrapper
+# can not be written.
 bpm::linkPrograms() {
     local dest libFolderResolved oldPwd programs quoted src
 
@@ -48,6 +49,12 @@ bpm::linkPrograms() {
 
         if [[ ! -f "$1/$3/$dest" ]]; then
             log::error "File does not exist: $1/$3/$dest"
+
+            return 1
+        fi
+
+        if ! bpm::isInsidePackage "$1/$3" "$dest"; then
+            log::error "Program is a symbolic link or leads outside of the package: $dest"
 
             return 1
         fi

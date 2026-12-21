@@ -1,0 +1,130 @@
+#!/usr/bin/env bash
+# bpm, the set up and the fixtures are found at run time. unittest calls the
+# test cases (SC2317 is the older ShellCheck name of SC2329).
+# shellcheck disable=SC1091,SC2317,SC2329
+# End to end tests of "bpm bundle" with the built `bpm` and real bpm-rocks
+# libraries from this project's bpm-modules folder. Rebuild `bpm` with
+# `bpm run build` after changing anything in `lib/` or `src/`.
+. bpm
+bpm::include unittest
+unittest::run
+
+unittest::setup() {
+    local lib
+
+    BUILT_BPM="$PWD/../../bpm"
+    MODULES="$PWD/../../bpm-modules"
+    TEST_TMP=$(mktemp -d "${TMPDIR:-/tmp}/bpm-test.XXXXXX")
+
+    # A project with a space in its path that uses string and ini, which
+    # need assign, is, array and strict.
+    PROJECT="$TEST_TMP/my project"
+    mkdir -p "$PROJECT/bin" "$PROJECT/bpm-modules" "$TEST_TMP/home"
+
+    for lib in array assign ini is strict string; do
+        cp -R "$MODULES/$lib" "$PROJECT/bpm-modules/$lib"
+    done
+
+    printf '%s\n' '[dependencies]' 'string=*' 'ini=*' '' '[devDependencies]' 'unittest=*' > "$PROJECT/bpm.ini"
+    cat > "$PROJECT/bin/tool" <<'SCRIPT'
+#!/usr/bin/env bash
+set -eu
+. bpm
+bpm::include string
+bpm::include ini
+
+string::toUpper upper "$1"
+ini::prefix prefix
+ini::parse "$prefix" $'[section]\nkey=from ini'
+ini::get value "$prefix" section key
+echo "$upper, $value"
+SCRIPT
+
+    # A bpm that must never be loaded by the bundle.
+    mkdir "$TEST_TMP/fake"
+    cat > "$TEST_TMP/fake/bpm" <<'FAKE'
+#!/usr/bin/env bash
+echo "fake bpm was loaded" >&2
+bpm::include() {
+    echo "fake bpm::include $1" >&2
+
+    return 1
+}
+FAKE
+    chmod 755 "$TEST_TMP/fake/bpm"
+}
+
+unittest::teardown() {
+    rm -rf "${TEST_TMP:?}"
+}
+
+# Runs the built bpm in a clean environment.
+runBuiltBpm() {
+    env -i HOME="$TEST_TMP/home" PATH=/usr/bin:/bin "$BASH" "$BUILT_BPM" "$@"
+}
+
+# Runs the bundle with the given PATH. Uses $BASH because the PATH may not
+# have bash in it.
+#
+# $1 - PATH.
+# $@ - Arguments.
+runBundle() {
+    local path
+
+    path=$1
+    shift
+    (
+        cd "$TEST_TMP" || exit 1
+        env -i HOME="$TEST_TMP/home" PATH="$path" "$BASH" "$PROJECT/tool.bundled" "$@"
+    )
+}
+
+unittest::case::bundle-runs-without-bpm() {
+    local output
+
+    runBuiltBpm bundle -o "$PROJECT/tool.bundled" "$PROJECT/bin/tool" || return 1
+    output=$(runBundle /usr/bin:/bin "hello" 2>&1) || return 1
+    [[ "$output" == "HELLO, from ini" ]]
+}
+
+unittest::case::bundle-ignores-other-bpm() {
+    local output
+
+    runBuiltBpm bundle -o "$PROJECT/tool.bundled" "$PROJECT/bin/tool" || return 1
+    output=$(runBundle "$TEST_TMP/fake:/usr/bin:/bin" "hello" 2>&1) || return 1
+    [[ "$output" == "HELLO, from ini" ]]
+}
+
+unittest::case::bundle-is-sourced-without-bpm() {
+    local output
+
+    # From stdin, the project is found from the current folder.
+    output=$(
+        cd "$PROJECT" || exit 1
+        printf '%s\n' '. bpm' 'bpm::include string' | env -i HOME="$TEST_TMP/home" PATH=/usr/bin:/bin "$BASH" "$BUILT_BPM" bundle -o lib.bundled -
+    ) || return 1
+    # shellcheck disable=SC2016
+    output=$(cd "$TEST_TMP" && env -i PATH="$TEST_TMP/fake:/usr/bin:/bin" "$BASH" -c '. "$1"; string::toLower x ABC; echo "$x"; bpm::include unittest || echo "unittest is not bundled"' _ "$PROJECT/lib.bundled" 2>&1) || return 1
+    [[ "$output" == *"abc"* ]] || return 1
+    [[ "$output" == *"unittest is not bundled" ]] || return 1
+    [[ "$output" != *"fake"* ]]
+}
+
+unittest::case::bundle-lists-packages() {
+    local output
+
+    output=$(runBuiltBpm bundle "$PROJECT/bin/tool") || return 1
+
+    # In load order: each library after the libraries it needs.
+    [[ "$output" == *"#   is "*"#   assign "*"#   string "*"#   strict "*"#   array "*"#   ini "* ]] || return 1
+    [[ "$output" != *"unittest"* ]]
+}
+
+unittest::case::bundle-check() {
+    runBuiltBpm bundle -o "$PROJECT/tool.bundled" "$PROJECT/bin/tool" || return 1
+    runBuiltBpm bundle --check -o "$PROJECT/tool.bundled" "$PROJECT/bin/tool" || return 1
+    echo "# changed" >> "$PROJECT/bin/tool"
+    runBuiltBpm bundle --check -o "$PROJECT/tool.bundled" "$PROJECT/bin/tool" 2> /dev/null && return 1
+
+    return 0
+}

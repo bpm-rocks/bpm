@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+# Determines if a file named in a package's `bpm.ini` really is inside the
+# package. `bpm::isRelativePath` only checks the name; this also checks
+# symbolic links. The file must exist, must not be a symbolic link, and the
+# folder it is in, with every symbolic link resolved, must be the package
+# folder or a folder inside it. Otherwise a package could point its include
+# file or a program at any file on the system, such as `~/.ssh/id_rsa`.
+#
+# $1 - Package folder.
+# $2 - Path inside the package, from `bpm.ini`.
+#
+# Examples
+#
+#   bpm::isInsidePackage bpm-modules/is libis     # true
+#   bpm::isInsidePackage bpm-modules/is ../x      # false
+#   bpm::isInsidePackage bpm-modules/is link      # false when link is a
+#                                                 # symbolic link
+#
+# Returns true (0) when the file is inside the package, 1 otherwise.
+bpm::isInsidePackage() {
+    local fileDir packageDir
+
+    bpm::isRelativePath "${2-}" || return 1
+    [[ -f "$1/$2" && ! -L "$1/$2" ]] || return 1
+    fileDir=.
+
+    if [[ "$2" == */* ]]; then
+        fileDir=${2%/*}
+    fi
+
+    # "cd -P" and "pwd -P" resolve symbolic links on every supported Bash.
+    packageDir=$(cd -P "$1" && pwd -P) || return 1
+    fileDir=$(cd -P "$1/$fileDir" && pwd -P) || return 1
+    [[ "$fileDir" == "$packageDir" || "$fileDir" == "$packageDir/"* ]]
+}

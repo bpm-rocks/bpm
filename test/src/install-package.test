@@ -241,3 +241,29 @@ unittest::case::unknown-version-is-an-error() {
     strict::run result bpm::downloadPackage "$PWD/modules" sample "1.0.0" 2> /dev/null
     [[ "$result" == 2 ]]
 }
+
+unittest::case::linked-include-file-is-refused() {
+    mkdir outside
+    echo "echo outside" > outside/lib
+    makePackage source $'[package]\ninclude=libsample'
+    rm source/libsample
+    ln -s "$PWD/outside/lib" source/libsample
+    bpm::installPackage "$PWD/modules" "$PWD/modules/.bin" sample "$PWD/source" > /dev/null 2>&1 && return 1
+    [[ ! -e modules/.include/sample ]]
+}
+
+unittest::case::include-in-linked-folder-is-refused() {
+    mkdir outside
+    echo "echo outside" > outside/lib
+    makePackage source $'[package]\ninclude=dir/lib'
+    ln -s "$PWD/outside" source/dir
+    bpm::installPackage "$PWD/modules" "$PWD/modules/.bin" sample "$PWD/source" > /dev/null 2>&1 && return 1
+    [[ ! -e modules/.include/sample ]]
+}
+
+unittest::case::linked-program-is-refused() {
+    makePackage source $'[install]\nsample=bin/sh'
+    ln -s /bin/sh source/bin/sh
+    bpm::installPackage "$PWD/modules" "$PWD/modules/.bin" sample "$PWD/source" > /dev/null 2>&1 && return 1
+    [[ ! -e modules/.bin/sh ]]
+}

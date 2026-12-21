@@ -1,0 +1,105 @@
+#!/usr/bin/env bash
+# Writes a bundle to stdout: the script with its libraries built in.
+#
+# $1 - Modules folder where the packages are installed.
+# $2 - Script file (the entry point).
+# $@ - Package names in load order, from `bpm::bundleResolve`.
+#
+# The output is:
+#
+# 1. The script's `#!` line, when it has one.
+# 2. A comment listing each bundled package with its version, where it was
+#    installed from and the checksum of what was downloaded, as recorded in
+#    the package's `.bpm-source` file (see `bpm::writeSourceRecord`).
+# 3. The rest of the script. Its first `. bpm` (or `source bpm`) line is
+#    replaced by the loader from `bpm::bundleLoader`, then each package's
+#    include file with its `. bpm` lines removed. When the script has no
+#    `. bpm` line, these go right after the comment.
+#
+# Nothing in the output depends on the time or on where the files are, so
+# bundling the same files again gives the same bytes.
+#
+# Returns true (0) on success. Returns 1 when an include file can not be
+# read or a package can not be bundled.
+bpm::bundleGenerate() {
+    local genInclude genLine genMarker genModules genPending genPkg genPkgs genRe genScript
+
+    genModules=$1
+    genScript=$2
+    shift 2
+    genPkgs=("$@")
+    genRe='^[[:space:]]*(\.|source)[[:space:]]+bpm[[:space:]]*(#.*)?$'
+
+    # Check everything first so nothing is written when it would fail.
+    for genPkg in ${genPkgs[@]+"${genPkgs[@]}"}; do
+        if [[ "$genPkg" == *[!a-zA-Z0-9_-]* ]]; then
+            log::error "Can not bundle $genPkg: bpm::include only loads names with letters, numbers, '_' and '-'."
+
+            return 1
+        fi
+
+        bpm::bundleIniValue genInclude "$genModules/$genPkg" package include
+
+        if [[ -n "$genInclude" ]]; then
+            if ! bpm::isRelativePath "$genInclude"; then
+                log::error "Library $genPkg wants to include $genInclude but it is outside of the package."
+
+                return 1
+            fi
+
+            if [[ ! -f "$genModules/$genPkg/$genInclude" ]]; then
+                log::error "Library $genPkg wants to include $genInclude but file does not exist."
+
+                return 1
+            fi
+
+            if ! bpm::isInsidePackage "$genModules/$genPkg" "$genInclude"; then
+                log::error "Library $genPkg wants to include $genInclude but it is a symbolic link or leads outside of the package."
+
+                return 1
+            fi
+        fi
+    done
+
+    genMarker=false
+
+    if grep -Eq -- "$genRe" "$genScript"; then
+        genMarker=true
+    fi
+
+    {
+        genPending=false
+
+        if IFS= read -r genLine || [[ -n "$genLine" ]]; then
+            genPending=true
+
+            if [[ "$genLine" == "#!"* ]]; then
+                printf '%s\n' "$genLine"
+                genPending=false
+            fi
+        fi
+
+        bpm::bundleHeader "$genModules" ${genPkgs[@]+"${genPkgs[@]}"}
+
+        if ! $genMarker; then
+            bpm::bundlePrelude "$genModules" ${genPkgs[@]+"${genPkgs[@]}"} || return 1
+        fi
+
+        while $genPending || IFS= read -r genLine || [[ -n "$genLine" ]]; do
+            genPending=false
+
+            if [[ "$genLine" =~ $genRe ]]; then
+                # Only the first one is replaced. Later ones would load
+                # another bpm, so they are removed.
+                if $genMarker; then
+                    genMarker=false
+                    bpm::bundlePrelude "$genModules" ${genPkgs[@]+"${genPkgs[@]}"} || return 1
+                fi
+            else
+                printf '%s\n' "$genLine"
+            fi
+
+            genLine=""
+        done
+    } < "$genScript"
+}

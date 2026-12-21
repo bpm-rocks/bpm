@@ -38,6 +38,8 @@ Information about the package. `include` is the file, relative to the package, t
 
 Packages this one needs. They are installed along with this package. The key is the package name: letters, numbers, `_`, `.` and `-`, not starting with `.`. The value says where to get it: `*` for the [registry](https://github.com/bpm-rocks/registry), a local folder, a local archive or the URL of an archive.
 
+`bpm bundle` builds these packages, and their own `[dependencies]`, into a bundled script. `[devDependencies]` are never bundled.
+
 
 `[devDependencies]`
 -------------------

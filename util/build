@@ -1,4 +1,54 @@
 #!/usr/bin/env bash
+# Builds the `bpm` program in the root of the project with `bpm bundle`, run
+# from the files in `lib/` and `src/` of this working tree. No installed bpm
+# is needed, so a fresh clone can build itself:
+#
+#     util/build                # Write ./bpm
+#     util/build --check        # Fail if ./bpm is not up to date
+#     util/build --update       # Install the latest libraries, then build
+#
+# The arguments are passed to `bpm bundle`. The libraries in `[dependencies]`
+# must be installed in `bpm-modules/` first, for example with the committed
+# bpm: `./bpm install`. See CONTRIBUTING.md.
+#
+# `BPM_BUILD_DATE` is empty so building the same files gives the same `bpm`.
+# Set `SOURCE_DATE_EPOCH` (seconds since 1970) to record a build date.
+
+cd "${0%/*}/.." || exit 1
+
+# The libraries start with ". bpm", which loads the bpm that is first in
+# PATH. Put a loader from this working tree there instead so an installed
+# bpm, of any version, is never used.
+buildTemp=$(mktemp -d "${TMPDIR:-/tmp}/bpm-build.XXXXXX") || exit 1
+trap 'rm -rf "$buildTemp"' EXIT
+cat lib/* > "$buildTemp/bpm" || exit 1
+PATH="$buildTemp:$PATH"
+
+# Used by bpm::include from lib/include.
+# shellcheck disable=SC2034
+BPM_GLOBAL_PATH=/usr/lib/bpm-modules
+
+for F in lib/* src/*; do
+    # shellcheck disable=SC1090
+    . "$F"
+done
+
+# bpm bundle needs these libraries itself. They load from the bpm-modules
+# folder of this project.
+for lib in array assign ini is log path string; do
+    if ! bpm::include "$lib" 2> /dev/null; then
+        echo "The library $lib is not installed in bpm-modules/." >&2
+        echo "Install the libraries first, for example with: ./bpm install" >&2
+        exit 1
+    fi
+done
+
+buildDate=""
+
+if [[ -n "${SOURCE_DATE_EPOCH-}" ]]; then
+    # GNU date uses -d, BSD date uses -r.
+    buildDate=$(date -u -d "@$SOURCE_DATE_EPOCH" +%Y-%m-%dT%H:%M:%S+00:00 2> /dev/null || date -u -r "$SOURCE_DATE_EPOCH" +%Y-%m-%dT%H:%M:%S+00:00) || exit 1
+fi
 
 addFile() {
     tail -n +2 "$1"
@@ -6,64 +56,46 @@ addFile() {
     echo ""
 }
 
-cd "${0%/*}/.." || exit 1
-
-cat <<EOF
+{
+    cat <<EOF2
 #!/usr/bin/env bash
 # Bash Package Manager (BPM)
 BPM_VERSION="$(grep ^version= bpm.ini | cut -d= -f2)"
-BPM_BUILD_DATE="$(date -u +%Y-%m-%dT%H:%M:%S+00:00)"
+BPM_BUILD_DATE="$buildDate"
 BPM_GLOBAL_PATH=/usr/lib/bpm-modules
 
-EOF
+EOF2
 
-for F in lib/*; do
-    addFile "$F"
-done
+    for F in lib/*; do
+        addFile "$F"
+    done
 
-cat <<'EOF'
+    cat <<'EOF2'
 # Do not execute anything further when we are sourced.
 bpm::isSourced && return
 
-EOF
+# "bpm bundle" puts the libraries from bpm.ini's [dependencies] here, in the
+# order they need to load.
+. bpm
 
-# Include libraries. Specify them here in the right order so the dependencies
-# are loaded before the library is loaded. Doing it in the right order makes
-# the later calls to bpm::include() skip doing anything because it loaded that
-# library already.
-#
-# Library list. Also cites dependencies and if the library is used directly
-# by BPM or if it is an indirect dependency only.
-#
-# | Library | Direct? | Dependencies              |
-# |---------|---------|---------------------------|
-# | is      | Yes     |                           |
-# | assign  | Yes     | is                        |
-# | string  | No      | assign                    |
-# | strict  | No      | assign                    |
-# | array   | No      | assign, strict            |
-# | log     | Yes     | array, string             |
-# | path    | Yes     | assign, log               |
-# | ini     | Yes     | array, assign, is, string |
+# The bundle's bpm::include only knows the bundled libraries. Load the real
+# one again, so commands that "bpm run" evaluates in this shell can still
+# include installed libraries, as they could before bpm 1.2.0.
+EOF2
 
-# Each library starts with ". bpm" to load bpm::include. That line is removed
-# because bpm::include is already defined above. Keeping it would source
-# whatever bpm is first in PATH, which may be a different version, and print
-# an error when there is none.
-for lib in is assign string strict array log path ini; do
-    echo "bpm_include_$lib=\$0"
-    grep -v '^\. bpm$' "bpm-modules/$lib/lib$lib"
-done
+    for F in lib/*; do
+        addFile "$F"
+    done
 
-for F in src/*; do
-    addFile "$F"
-done
+    for F in src/*; do
+        addFile "$F"
+    done
 
-cat <<'EOF'
-
+    cat <<'EOF2'
 # Run the main program
 # shellcheck disable=SC2068
 bpm ${@+"${@}"}
 
 # Thanks!
-EOF
+EOF2
+} | bpm bundle "$@" -o bpm -

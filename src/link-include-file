@@ -6,8 +6,8 @@
 # $3 - INI prefix.
 #
 # Returns true (0) on success or when the package has no include file.
-# Returns 1 when the include file is outside the package, does not exist,
-# or the wrapper can not be written.
+# Returns 1 when the include file is outside the package (also through a
+# symbolic link), does not exist, or the wrapper can not be written.
 bpm::linkIncludeFile() {
     local include quoted
 
@@ -27,6 +27,12 @@ bpm::linkIncludeFile() {
 
     if [[ ! -f "$1/$2/$include" ]]; then
         log::error "Library wants to include $include but file does not exist."
+
+        return 1
+    fi
+
+    if ! bpm::isInsidePackage "$1/$2" "$include"; then
+        log::error "Library wants to include $include but it is a symbolic link or leads outside of the package."
 
         return 1
     fi

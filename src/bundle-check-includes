@@ -1,0 +1,44 @@
+#!/usr/bin/env bash
+# Warns about `bpm::include NAME` lines in the script or in the bundled
+# libraries when NAME is not bundled. In a bundle those calls fail at run
+# time, so it is better to know now. Only lines that start with
+# `bpm::include` and a literal name are checked.
+#
+# $1 - Modules folder.
+# $2 - Script file, or `-` when it is read from stdin (not checked).
+# $@ - Package names that are bundled.
+#
+# Returns nothing.
+bpm::bundleCheckIncludes() {
+    local checkFile checkFiles checkInclude checkModules checkName checkRe
+
+    checkModules=$1
+    checkFiles=()
+
+    if [[ "$2" != "-" ]]; then
+        checkFiles[0]=$2
+    fi
+
+    shift 2
+
+    for checkName in "$@"; do
+        bpm::bundleIniValue checkInclude "$checkModules/$checkName" package include
+
+        # Only read files that bpm::bundleGenerate will accept.
+        if [[ -n "$checkInclude" ]] && bpm::isInsidePackage "$checkModules/$checkName" "$checkInclude"; then
+            checkFiles[${#checkFiles[@]}]="$checkModules/$checkName/$checkInclude"
+        fi
+    done
+
+    checkRe='^[[:space:]]*bpm::include[[:space:]]+[a-zA-Z0-9_-]+'
+
+    for checkFile in ${checkFiles[@]+"${checkFiles[@]}"}; do
+        while read -r _ checkName _; do
+            checkName=${checkName%%[!a-zA-Z0-9_-]*}
+
+            if ! array::contains "$checkName" "$@"; then
+                log::warn "${checkFile##*/} includes $checkName, which is not a dependency in bpm.ini. It will fail when the bundle runs."
+            fi
+        done < <(grep -E -- "$checkRe" "$checkFile" || :)
+    done
+}

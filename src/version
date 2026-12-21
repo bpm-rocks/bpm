@@ -1,12 +1,17 @@
 #!/usr/bin/env bash
-# Show BPM's build date and version.
+# Show BPM's version and, when the build recorded one, its build date.
 #
 # Returns nothing.
 bpm::version() {
     local buildDate var
 
-    buildDate=${BPM_BUILD_DATE/T/ }
-    printf "# BPM - Bash Package Manager, version %s, built %s UTC\n" "$BPM_VERSION" "${buildDate%+*}"
+    # Builds only have a date when one was asked for. See util/build.
+    if [[ -n "${BPM_BUILD_DATE-}" ]]; then
+        buildDate=${BPM_BUILD_DATE/T/ }
+        printf "# BPM - Bash Package Manager, version %s, built %s UTC\n" "$BPM_VERSION" "${buildDate%+*}"
+    else
+        printf "# BPM - Bash Package Manager, version %s\n" "$BPM_VERSION"
+    fi
 
     for var in BASH_VERSION BPM_BUILD_DATE BPM_VERSION; do
         printf "%s=%q\n" "$var" "${!var}"

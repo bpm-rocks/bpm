@@ -1,0 +1,68 @@
+#!/usr/bin/env bash
+# Installs the latest version of every runtime dependency of a project, the
+# way `bpm install` does, for `bpm bundle --update`. The installed packages
+# that the project needs at run time are moved aside, then the project's
+# `[dependencies]` are installed again, which also installs their
+# dependencies. When that fails, the old packages are put back.
+# `[devDependencies]` are not changed, except where they share a package
+# with the runtime dependencies.
+#
+# $1 - The project's `bpm.ini` file.
+# $2 - Modules folder.
+#
+# Messages from the installation go to stderr so they never end up in a
+# bundle that is written to stdout.
+#
+# Returns true (0) on success, 1 on any failure.
+bpm::bundleUpdate() {
+    local updateBackup updateDeps updateIniPrefix updateOld updatePkg updateResult updateVersion
+
+    bpm::bundleResolve updateOld "$1" "$2" missing-ok || return 1
+    bpm::bundleDependencies updateDeps "$1" || return 1
+    updateBackup="$2/.bpm-update.$$"
+
+    if [[ -e "$updateBackup" || -L "$updateBackup" ]]; then
+        log::error "Temporary folder already exists: $updateBackup"
+
+        return 1
+    fi
+
+    mkdir -p "$updateBackup/.include" || return 1
+
+    for updatePkg in ${updateOld[@]+"${updateOld[@]}"}; do
+        log::debug "Moving aside for update: $updatePkg"
+        mv "$2/$updatePkg" "$updateBackup/$updatePkg" || return 1
+
+        if [[ -f "$2/.include/$updatePkg" ]]; then
+            mv "$2/.include/$updatePkg" "$updateBackup/.include/$updatePkg" || return 1
+        fi
+    done
+
+    ini::prefix updateIniPrefix
+    ini::parse "$updateIniPrefix" "$(cat "$1")"
+    updateResult=0
+
+    for updatePkg in ${updateDeps[@]+"${updateDeps[@]}"}; do
+        ini::get updateVersion "$updateIniPrefix" dependencies "$updatePkg"
+        bpm::installPackage "$2" "$2/.bin" "$updatePkg" "${updateVersion:-*}" >&2 || updateResult=1
+    done
+
+    if [[ "$updateResult" -ne 0 ]]; then
+        log::error "Update failed. Restoring the previously installed packages."
+
+        for updatePkg in ${updateOld[@]+"${updateOld[@]}"}; do
+            rm -rf "${2:?}/${updatePkg:?}"
+            mv "$updateBackup/$updatePkg" "$2/$updatePkg" || return 1
+
+            if [[ -f "$updateBackup/.include/$updatePkg" ]]; then
+                mv "$updateBackup/.include/$updatePkg" "$2/.include/$updatePkg" || return 1
+            fi
+        done
+
+        rm -rf "$updateBackup"
+
+        return 1
+    fi
+
+    rm -rf "$updateBackup"
+}

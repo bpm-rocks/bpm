@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+# Writes what `bpm bundle` puts in place of the script's `. bpm` line: the
+# loader from `bpm::bundleLoader`, then each package's include file. Before
+# each library its `bpm_include_NAME` variable is set, the same one that
+# `bpm::include` sets, so including it again does nothing. The library's own
+# `. bpm` lines are removed so no other bpm is loaded.
+#
+# $1 - Modules folder.
+# $@ - Package names in load order.
+#
+# Returns true (0) on success, 1 when an include file can not be read.
+bpm::bundlePrelude() {
+    local preInclude preModules prePkg preStatus preVersion
+
+    preModules=$1
+    shift
+    echo "# --- bpm bundle: loader ---"
+    bpm::bundleLoader
+
+    for prePkg in "$@"; do
+        bpm::bundleIniValue preInclude "$preModules/$prePkg" package include
+        echo ""
+
+        if [[ -z "$preInclude" ]]; then
+            echo "# --- bpm bundle: $prePkg has no include file ---"
+            continue
+        fi
+
+        bpm::bundleIniValue preVersion "$preModules/$prePkg" package version
+        echo "# --- bpm bundle: $prePkg ${preVersion:-(no version)}, $preInclude ---"
+        echo "bpm_include_${prePkg//-/_}=bundled"
+        preStatus=0
+        grep -Ev -- '^[[:space:]]*(\.|source)[[:space:]]+bpm[[:space:]]*(#.*)?$' "$preModules/$prePkg/$preInclude" || preStatus=$?
+
+        # 1 means every line was removed.
+        if [[ "$preStatus" -gt 1 ]]; then
+            log::error "Unable to read $preModules/$prePkg/$preInclude"
+
+            return 1
+        fi
+    done
+
+    echo ""
+    echo "# --- bpm bundle: end of bundled libraries ---"
+}
