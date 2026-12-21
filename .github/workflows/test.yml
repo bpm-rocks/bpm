@@ -58,7 +58,9 @@ jobs:
             bash -c 'PATH=/bpmbin:$PATH; bpm-modules/.bin/unittest test/*/*.test'
 
       # Install from the registry the way users do, in a folder with a space
-      # in its name, then run a package's tests with it.
+      # in its name, then run a package's tests with it. macOS runs Bash 3.2
+      # and the is tests use "local -A", which needs Bash 4, so the tests
+      # only run on Linux.
       - name: Install from the registry
         run: |
           export HOME="$RUNNER_TEMP/home"
@@ -69,7 +71,9 @@ jobs:
           curl -fsSL https://github.com/bpm-rocks/is/archive/master.tar.gz | tar xz
           cd is-master
           bpm install
-          bpm run test
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            bpm run test
+          fi
 
       - name: ShellCheck
         if: runner.os == 'Linux'
