@@ -123,3 +123,23 @@ unittest::case::install-version-conflict() {
     bpm::install > /dev/null 2>&1 && return 1
     [[ "${#INSTALLED[@]}" == 0 ]]
 }
+
+unittest::case::install-passes-version-ranges() {
+    bpmTest::write bpm.ini $'[dependencies]\none=^2.0.0\ntwo=>=1.2 <2'
+    bpm::install > /dev/null || return 1
+    [[ "${INSTALLED[0]}" == *"|^2.0.0" ]] || return 1
+    [[ "${INSTALLED[1]}" == *"|>=1.2 <2" ]]
+}
+
+unittest::case::install-project-needing-other-bpm-is-refused() {
+    local output
+
+    # shellcheck disable=SC2034
+    BPM_VERSION=2.0.0
+    bpmTest::write bpm.ini $'[package]\nbpm=^3.0.0\n[dependencies]\none=*'
+    output=$(bpm::install 2>&1) && return 1
+    [[ "$output" == *"bpm.ini needs bpm ^3.0.0, but this is bpm 2.0.0."* ]] || return 1
+    [[ "${#INSTALLED[@]}" == 0 ]] || return 1
+    bpmTest::write bpm.ini $'[package]\nbpm=>=2.0.0 <3.0.0\n[dependencies]\none=*'
+    bpm::install > /dev/null
+}

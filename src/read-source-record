@@ -4,7 +4,7 @@
 #
 # $1 - Target variable name.
 # $2 - Package folder.
-# $3 - Key (`spec`, `url` or `sha256`).
+# $3 - Key (`spec`, `version`, `url` or `sha256`).
 #
 # Sets the target to an empty string when the file or the key is missing,
 # or when the file is a symbolic link.

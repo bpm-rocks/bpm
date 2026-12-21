@@ -5,7 +5,8 @@
 #
 # $1 - Library directory for installation.
 # $2 - Package name.
-# $3 - Package version specifier.
+# $3 - Package version specifier: a version range for the registry (see
+#      `bpm::isVersionRange`), a folder, an archive file or a URL.
 #
 # Returns true (0) on success. Returns 1 if there was any problem that's
 # a file system level (can't make a directory, can't copy a file). Returns
@@ -13,8 +14,8 @@
 # unable to be determined. Returns 3 if the archive could not be expanded or
 # if there is invalid library information encountered.
 bpm::downloadPackage() {
-    if [[ "$3" == "*" ]]; then
-        bpm::downloadPackageFromRegistry "$1" "$2" "$3"
+    if bpm::isVersionRange "$3"; then
+        bpm::downloadPackageFromRegistry "$1" "$2" "${3:-*}"
     elif [[ -d "$3" ]]; then
         bpm::downloadPackageFromDirectory "$1" "$2" "$3"
     elif [[ -f "$3" ]]; then

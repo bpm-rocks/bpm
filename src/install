@@ -23,11 +23,12 @@
 # See `bpm::installPackage()` for more details.
 #
 # This returns true (0) on success. Returns 1 when there is nothing to install,
-# when an option is not known, when the versions in `bpm.ini` conflict, or
+# when an option is not known, when `bpm.ini` needs a different version of
+# bpm (`[package] bpm=RANGE`), when the versions in `bpm.ini` conflict, or
 # when the last package fails to install. The other packages are still
 # installed when one fails.
 bpm::install() {
-    local binDir iniFile libDir package result versionVar
+    local binDir iniFile iniPrefix libDir package result versionVar
 
     BPM_INSTALL_LIST=()
 
@@ -39,6 +40,9 @@ bpm::install() {
         fi
 
         log::debug "Install is using INI: $iniFile"
+        ini::prefix iniPrefix
+        ini::parse "$iniPrefix" "$(cat "$iniFile")"
+        bpm::checkBpmVersion "$iniPrefix" "$iniFile" || return 1
         bpm::packagesFromIni "$iniFile" dependencies || return 1
         bpm::packagesFromIni "$iniFile" devDependencies || return 1
         libDir="${iniFile%/*}/bpm-modules"

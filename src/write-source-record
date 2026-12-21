@@ -3,11 +3,14 @@
 # `.bpm-source` in the package's folder. `bpm bundle` copies it into the
 # header of a bundle. It has one `key=value` per line:
 #
-#     spec=*
+#     spec=^1.0.0
+#     version=1.1.0
 #     url=https://github.com/bpm-rocks/is/archive/master.tar.gz
 #     sha256=0123...
 #
 # * `spec` - The version specifier the package was installed with.
+# * `version` - The version picked from the registry's `[versions]` for a
+#   version range.
 # * `url` - The URL that was downloaded, when it was downloaded.
 # * `sha256` - Checksum of the downloaded or copied archive, when there was
 #   an archive and a checksum tool was available.
@@ -23,6 +26,7 @@
 # $2 - Version specifier.
 # $3 - URL, may be empty.
 # $4 - SHA-256 checksum, may be empty.
+# $5 - Version picked from the registry, may be empty or not given.
 #
 # Returns true (0) on success, 1 if the file can not be written.
 bpm::writeSourceRecord() {
@@ -33,9 +37,10 @@ bpm::writeSourceRecord() {
     {
         echo "# Written by bpm install. Records where this package came from."
 
-        for key in spec url sha256; do
+        for key in spec version url sha256; do
             case "$key" in
                 spec) value=$2 ;;
+                version) value=${5-} ;;
                 url) value=$3 ;;
                 sha256) value=$4 ;;
             esac

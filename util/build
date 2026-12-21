@@ -16,15 +16,15 @@
 
 cd "${0%/*}/.." || exit 1
 
-# The libraries start with ". bpm", which loads the bpm that is first in
-# PATH. Put a loader from this working tree there instead so an installed
-# bpm, of any version, is never used.
+# Libraries made for bpm 1.x start with ". bpm", which loads the bpm that is
+# first in PATH. Put the loader from this working tree there instead so an
+# installed bpm, of any version, is never used.
 buildTemp=$(mktemp -d "${TMPDIR:-/tmp}/bpm-build.XXXXXX") || exit 1
 trap 'rm -rf "$buildTemp"' EXIT
 cat lib/* > "$buildTemp/bpm" || exit 1
 PATH="$buildTemp:$PATH"
 
-# Used by bpm::include from lib/include.
+# Used by bpm::include from lib/include-from.
 # shellcheck disable=SC2034
 BPM_GLOBAL_PATH=/usr/lib/bpm-modules
 
@@ -34,8 +34,8 @@ for F in lib/* src/*; do
 done
 
 # bpm bundle needs these libraries itself. They load from the bpm-modules
-# folder of this project.
-for lib in array assign ini is log path string; do
+# folder of this project, each after its dependencies.
+for lib in array ini log path semver sourced string; do
     if ! bpm::include "$lib" 2> /dev/null; then
         echo "The library $lib is not installed in bpm-modules/." >&2
         echo "Install the libraries first, for example with: ./bpm install" >&2
@@ -43,6 +43,9 @@ for lib in array assign ini is log path string; do
     fi
 done
 
+BPM_VERSION="$(grep ^version= bpm.ini | cut -d= -f2)"
+buildDeps=()
+bpm::bundleDependencies buildDeps bpm.ini || exit 1
 buildDate=""
 
 if [[ -n "${SOURCE_DATE_EPOCH-}" ]]; then
@@ -56,11 +59,22 @@ addFile() {
     echo ""
 }
 
+# The script that is bundled. "bpm bundle" puts each library where a
+# "bpm::include NAME" line asks for it, after the libraries it needs. So
+# nothing in lib/ or src/ may have a line that is only "bpm::include NAME",
+# ". bpm" or "source bpm".
 {
     cat <<EOF2
 #!/usr/bin/env bash
 # Bash Package Manager (BPM)
-BPM_VERSION="$(grep ^version= bpm.ini | cut -d= -f2)"
+
+# Loading bpm again does nothing. Libraries made for bpm 1.x load it, and
+# must not replace functions that are already loaded.
+if [[ -n "\${BPM_LOADED-}" ]] && sourced::isSourced 2> /dev/null; then
+    return 0
+fi
+
+BPM_VERSION="$BPM_VERSION"
 BPM_BUILD_DATE="$buildDate"
 BPM_GLOBAL_PATH=/usr/lib/bpm-modules
 
@@ -71,21 +85,23 @@ EOF2
     done
 
     cat <<'EOF2'
+# The loader uses semver to check "bpm=" in a library's bpm.ini. These two
+# libraries are small and only define functions.
+bpm::include sourced
+bpm::include semver
+
 # Do not execute anything further when we are sourced.
-bpm::isSourced && return
+BPM_LOADED=true
+sourced::isSourced && return
 
-# "bpm bundle" puts the libraries from bpm.ini's [dependencies] here, in the
-# order they need to load.
-. bpm
-
-# The bundle's bpm::include only knows the bundled libraries. Load the real
-# one again, so commands that "bpm run" evaluates in this shell can still
-# include installed libraries, as they could before bpm 1.2.0.
+# The other libraries in bpm.ini, which the rest of bpm needs.
 EOF2
 
-    for F in lib/*; do
-        addFile "$F"
+    for lib in "${buildDeps[@]}"; do
+        echo "bpm::include $lib"
     done
+
+    echo ""
 
     for F in src/*; do
         addFile "$F"

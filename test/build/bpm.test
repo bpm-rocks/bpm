@@ -29,7 +29,7 @@ runBuiltBpm() {
 unittest::case::does-not-source-another-bpm() {
     # The bundled libraries start with ". bpm". The build must remove it,
     # otherwise the bpm found in PATH is loaded on top of this one.
-    ! grep -q '^\. bpm$' "$BUILT_BPM"
+    ! grep -Eq '^[[:space:]]*(\. bpm|bpm::include [a-z]+)[[:space:]]*$' "$BUILT_BPM"
 }
 
 unittest::case::version-matches-ini() {
@@ -57,7 +57,25 @@ unittest::case::sourcing-defines-only-the-loader() {
     # shellcheck disable=SC2016
     output=$(env -i PATH=/usr/bin:/bin "$BASH" -c '. "$1"; declare -F' _ "$BUILT_BPM") || return 1
     [[ "$output" == *"bpm::include"* ]] || return 1
-    [[ "$output" != *"bpm::install"* ]]
+    [[ "$output" == *"sourced::isSourced"* && "$output" == *"semver::satisfies"* ]] || return 1
+    [[ "$output" != *"bpm::install"* && "$output" != *"assign::"* && "$output" != *"bpm::isSourced"* ]]
+}
+
+unittest::case::sourcing-again-does-nothing() {
+    local output
+
+    # A library for bpm 1.x loads bpm again. That must not replace the
+    # functions that are loaded, not even bpm's own.
+    # shellcheck disable=SC2016
+    output=$(env -i PATH=/usr/bin:/bin "$BASH" -c '. "$1"; semver::satisfies() { echo mine; }; . "$1"; semver::satisfies' _ "$BUILT_BPM") || return 1
+    [[ "$output" == mine ]]
+}
+
+unittest::case::bundled-libraries-in-header() {
+    local output
+
+    output=$(head -n 60 "$BUILT_BPM")
+    [[ "$output" == *"#   sourced "*"#   semver "*"#   is "* ]]
 }
 
 unittest::case::version-has-no-build-date() {

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Tries to include a library at a given path. Used strictly by bpm::include
+# Tries to include a library at a given path. Used by bpm::includeFrom
 # to attempt to load a module.
 #
 # $1 - Variable to assign if the library is loaded.

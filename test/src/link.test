@@ -81,6 +81,27 @@ unittest::case::program-wrapper-is-written() {
     [[ "$output" == "ran: a b" ]]
 }
 
+unittest::case::program-wrapper-sources-or-runs() {
+    local output
+
+    # The program tells whether it was sourced, with the copy of
+    # sourced::isSourced that the wrapper defines.
+    bpmTest::write modules/sample/bin/sample $'#!/usr/bin/env bash\nif declare -F sourced::isSourced > /dev/null && sourced::isSourced; then echo "sourced: $*"; else echo "ran: $*"; fi'
+    chmod 755 modules/sample/bin/sample
+    parseIni $'[install]\nsample=bin/sample'
+    bpm::linkPrograms modules bin sample "$TEST_PREFIX" || return 1
+    grep -q '^sourced::isSourced ()' bin/sample || return 1
+    ! grep -q 'bpm::' bin/sample || return 1
+
+    # Run with a clean environment and no bpm in PATH. The program needs
+    # bash in PATH for its #! line.
+    output=$(env -i PATH="${BASH%/*}:/usr/bin:/bin" "$BASH" bin/sample "a b") || return 1
+    [[ "$output" == "ran: a b" ]] || return 1
+    # shellcheck disable=SC2016
+    output=$(env -i PATH="${BASH%/*}:/usr/bin:/bin" "$BASH" -c '. bin/sample x' 2>&1) || return 1
+    [[ "$output" == "sourced: x" ]]
+}
+
 unittest::case::program-path-is-quoted() {
     local output
 

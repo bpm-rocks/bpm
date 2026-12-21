@@ -1,0 +1,102 @@
+#!/usr/bin/env bash
+# Checks one top-level statement of a library for `bpm::bundleLibrary`. It
+# must be variable assignments, `export` or `shopt`. Quotes, `$(...)`,
+# `(...)` and a `\` at the end of a line make a statement continue on the
+# next line.
+#
+# $1 - The statement, which may be several lines.
+# $2 - Where it is, for the error message: "file:line: package".
+#
+# Returns true (0) when it is allowed. Returns 3 when it is not complete
+# yet: call again with the next line added. Returns 1 with an error message
+# when it is not allowed.
+bpm::bundleStatement() {
+    local stmtBad stmtChar stmtDepth stmtIndex stmtQuote stmtWord stmtWords
+
+    stmtBad=false
+    stmtDepth=0
+    stmtIndex=0
+    stmtQuote=""
+    stmtWord=""
+    stmtWords=()
+
+    # Split into words, like Bash does, as far as needed here.
+    while [[ "$stmtIndex" -lt "${#1}" ]]; do
+        stmtChar=${1:stmtIndex:1}
+        stmtIndex=$((stmtIndex + 1))
+
+        if [[ "$stmtQuote" == "'" ]]; then
+            [[ "$stmtChar" == "'" ]] && stmtQuote=""
+        elif [[ "$stmtChar" == "\\" ]]; then
+            stmtChar+=${1:stmtIndex:1}
+            stmtIndex=$((stmtIndex + 1))
+        elif [[ -n "$stmtQuote" ]]; then
+            [[ "$stmtChar" == '"' ]] && stmtQuote=""
+        else
+            case "$stmtChar" in
+                \' | \")
+                    stmtQuote=$stmtChar
+                    ;;
+
+                \()
+                    stmtDepth=$((stmtDepth + 1))
+                    ;;
+
+                \))
+                    stmtDepth=$((stmtDepth - 1))
+                    ;;
+
+                \#)
+                    if [[ -z "$stmtWord" ]]; then
+                        # A comment, up to the end of the line.
+                        stmtChar=${1:stmtIndex}
+                        stmtChar=${stmtChar%%$'\n'*}
+                        stmtIndex=$((stmtIndex + ${#stmtChar}))
+                        continue
+                    fi
+                    ;;
+
+                [\&\|\<\>])
+                    [[ "$stmtDepth" -gt 0 ]] || stmtBad=true
+                    ;;
+
+                [[:space:]\;])
+                    if [[ "$stmtDepth" -le 0 ]]; then
+                        [[ -z "$stmtWord" ]] || stmtWords[${#stmtWords[@]}]=$stmtWord
+                        stmtWord=""
+                        continue
+                    fi
+                    ;;
+            esac
+        fi
+
+        stmtWord+=$stmtChar
+    done
+
+    if [[ -n "$stmtQuote" || "$stmtDepth" -gt 0 || "$stmtWord" == *\\ ]]; then
+        return 3
+    fi
+
+    [[ -z "$stmtWord" ]] || stmtWords[${#stmtWords[@]}]=$stmtWord
+
+    case "${stmtWords[0]-}" in
+        export | shopt)
+            $stmtBad || return 0
+            ;;
+
+        declare | typeset | local | readonly)
+            log::error "$2: '${stmtWords[0]}' is not allowed at the top of a library. Use a plain assignment (NAME=value): bpm::include loads libraries inside a function, where '${stmtWords[0]}' makes a local variable, and 'readonly' fails when the library is loaded again."
+
+            return 1
+            ;;
+    esac
+
+    for stmtWord in ${stmtWords[@]+"${stmtWords[@]}"}; do
+        if $stmtBad || [[ ! "$stmtWord" =~ ^[a-zA-Z_][a-zA-Z0-9_]*(\[[^]]*\])?\+?= ]]; then
+            log::error "$2: only definitions are allowed at the top of a library (functions, variable assignments, export, shopt, and if/case blocks of those): ${1%%$'\n'*}"
+            log::error "Move this into a function, or into the program that uses the library."
+
+            return 1
+        fi
+    done
+}

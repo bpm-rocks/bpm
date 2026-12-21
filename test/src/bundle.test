@@ -147,44 +147,6 @@ writeScript() {
     bpmTest::write script "$1"
 }
 
-unittest::case::generate-replaces-bpm-line() {
-    local output
-
-    bpmTest::write bpm.ini $'[dependencies]\na=*'
-    makeModule a "b=*"
-    makeModule b
-    writeScript $'#!/bin/bash\nset -u\n. bpm\nbpm::include a\necho "loaded: $LOADED"'
-    output=$(bpm::bundleGenerate bpm-modules script b a) || return 1
-
-    # The #! line comes first, then the header, then the script.
-    [[ "$output" == '#!/bin/bash'$'\n''# Bundled with "bpm bundle".'* ]] || return 1
-    [[ "$output" == *$'set -u\n# --- bpm bundle: loader ---'* ]] || return 1
-    [[ "$output" == *$'end of bundled libraries ---\nbpm::include a\n'* ]] || return 1
-
-    # No line loads bpm any more.
-    ! grep -Eq '^[[:space:]]*(\.|source)[[:space:]]+bpm' <<< "$output"
-}
-
-unittest::case::generate-runs-in-order() {
-    local output
-
-    bpmTest::write bpm.ini $'[dependencies]\na=*'
-    makeModule a "b=*"
-    makeModule b
-    writeScript $'#!/bin/bash\n. bpm\nbpm::include a\nbpm::include b\necho "loaded: $LOADED"'
-    bpm::bundleGenerate bpm-modules script b a > bundle || return 1
-    output=$(env -i PATH=/usr/bin:/bin "$BASH" bundle) || return 1
-    [[ "$output" == "loaded: b a " ]]
-}
-
-unittest::case::generate-sets-include-markers() {
-    bpmTest::write bpm.ini $'[dependencies]\nmy-lib=*'
-    makeModule my-lib
-    writeScript $'. bpm'
-    bpm::bundleGenerate bpm-modules script my-lib > bundle || return 1
-    grep -q '^bpm_include_my_lib=bundled$' bundle
-}
-
 unittest::case::generate-without-bpm-line() {
     local output
 
@@ -198,17 +160,6 @@ unittest::case::generate-without-bpm-line() {
     [[ "$output" == *$'end of bundled libraries ---\necho "loaded: $LOADED"' ]] || return 1
     output=$(env -i PATH=/usr/bin:/bin "$BASH" -c "$output") || return 1
     [[ "$output" == "loaded: a " ]]
-}
-
-unittest::case::generate-removes-later-bpm-lines() {
-    local count
-
-    makeModule a
-    writeScript $'#!/bin/bash\n. bpm\n  source bpm  # again\necho done'
-    bpm::bundleGenerate bpm-modules script a > bundle || return 1
-    count=$(grep -c 'bpm bundle: loader' bundle)
-    [[ "$count" == 1 ]] || return 1
-    ! grep -q 'source bpm' bundle
 }
 
 unittest::case::generate-keeps-last-line-without-newline() {
@@ -283,57 +234,257 @@ unittest::case::generate-rejects-names-include-can-not-load() {
     return 0
 }
 
-# Runs code in a clean shell after loading only the bundle loader.
-#
-# $1 - Code.
-runLoader() {
-    env -i PATH=/usr/bin:/bin "$BASH" -c "$(bpm::bundleLoader)"$'\n'"$1"
-}
-
-unittest::case::loader-bundled-library() {
-    runLoader 'bpm_include_my_lib=bundled; bpm::include my-lib'
-}
-
-unittest::case::loader-library-not-bundled() {
+unittest::case::generate-puts-libraries-at-include-line() {
     local output
 
-    output=$(runLoader 'bpm::include other; echo "status $?"' 2>&1) || return 1
-    [[ "$output" == *"BPM include not bundled: other"* ]] || return 1
-    [[ "$output" == *"status 1" ]]
+    bpmTest::write bpm.ini $'[dependencies]\na=*'
+    makeModule a "b=*"
+    makeModule b
+    writeScript $'#!/bin/bash\nset -u\n. bpm\nbpm::include a\necho "loaded: $LOADED"'
+    output=$(bpm::bundleGenerate bpm-modules script b a 2> /dev/null) || return 1
+
+    # The #! line comes first, then the header, then the script.
+    [[ "$output" == '#!/bin/bash'$'\n''# Bundled with "bpm bundle".'* ]] || return 1
+    [[ "$output" == *$'set -u\n\n# --- bpm bundle: b 1.0.'* ]] || return 1
+    [[ "$output" == *$'end of bundled libraries ---\necho "loaded: $LOADED"' ]] || return 1
+
+    # No line loads bpm or includes a library any more.
+    ! grep -Eq '^[[:space:]]*((\.|source)[[:space:]]+bpm|bpm::include)' <<< "$output"
 }
 
-unittest::case::loader-no-name() {
+unittest::case::generate-runs-in-order() {
     local output
 
-    output=$(runLoader 'bpm::include; echo "status $?"' 2> /dev/null) || return 1
-    [[ "$output" == "status 2" ]]
+    bpmTest::write bpm.ini $'[dependencies]\na=*'
+    makeModule a "b=*"
+    makeModule b
+    writeScript $'#!/bin/bash\n. bpm\nbpm::include a\nbpm::include b\necho "loaded: $LOADED"'
+    bpm::bundleGenerate bpm-modules script b a > bundle 2> /dev/null || return 1
+    output=$(env -i PATH=/usr/bin:/bin "$BASH" bundle) || return 1
+    [[ "$output" == "loaded: b a " ]] || return 1
+    [[ "$(grep -c 'bpm bundle: end of bundled libraries' bundle)" == 1 ]]
 }
 
-unittest::case::loader-does-not-evaluate-names() {
+unittest::case::generate-libraries-before-script() {
     local output
 
-    # shellcheck disable=SC2016
-    output=$(runLoader 'x=(1); bpm::include "x[\$(touch evil)]"; echo "status $?"' 2> /dev/null) || return 1
-    [[ "$output" == "status 1" ]] || return 1
-    [[ ! -e evil ]]
+    # Without bpm::include lines, every library comes before the script,
+    # depth first, each once.
+    makeModule a $'b=*\nc=*'
+    makeModule b "d=*"
+    makeModule c "d=*"
+    makeModule d
+    writeScript $'#!/bin/bash\n. bpm\n  source bpm  # again\necho "loaded: $LOADED"'
+    bpm::bundleGenerate bpm-modules script d b c a > bundle 2> /dev/null || return 1
+    output=$(env -i PATH=/usr/bin:/bin "$BASH" bundle) || return 1
+    [[ "$output" == "loaded: d b c a " ]] || return 1
+    ! grep -q 'source bpm' bundle || return 1
+    output=$(cat bundle)
+    [[ "$output" == *"#   d "*"#   b "*"#   c "*"#   a "* ]]
 }
 
-unittest::case::loader-is-sourced() {
+unittest::case::generate-header-follows-placement() {
     local output
 
-    echo 'if bpm::isSourced; then echo sourced; else echo run; fi' > check
-    output=$(runLoader '. ./check; bpm::isSourced || echo top') || return 1
-    [[ "$output" == $'sourced\ntop' ]]
+    # a is put before the script; b where the script includes it.
+    makeModule a
+    makeModule b
+    writeScript $'echo start\nbpm::include b\necho "loaded: $LOADED"'
+    output=$(bpm::bundleGenerate bpm-modules script b a 2> /dev/null) || return 1
+    [[ "$output" == *"#   a "*"#   b "* ]] || return 1
+    output=$(env -i PATH=/usr/bin:/bin "$BASH" -c "$output") || return 1
+    [[ "$output" == $'start\nloaded: a b ' ]]
 }
 
-unittest::case::check-includes-warns() {
+unittest::case::generate-script-includes-unbundled-library() {
     local output
 
     makeModule a
-    echo "bpm::include a" >> bpm-modules/a/liba
-    writeScript $'. bpm\nbpm::include a\n  bpm::include missing || exit\n# bpm::include comment'
-    output=$(bpm::bundleCheckIncludes bpm-modules script a 2>&1) || return 1
-    [[ "$output" == "WARN: script includes missing, which is not a dependency in bpm.ini. It will fail when the bundle runs." ]]
+    writeScript $'bpm::include other'
+    output=$(bpm::bundleGenerate bpm-modules script a 2>&1) && return 1
+    [[ "$output" == *"The script includes other, which is not bundled."* ]]
+}
+
+unittest::case::generate-has-no-bpm-functions() {
+    local output
+
+    makeModule a
+    writeScript $'declare -F'
+    bpm::bundleGenerate bpm-modules script a > bundle 2> /dev/null || return 1
+    output=$(env -i PATH=/usr/bin:/bin "$BASH" bundle) || return 1
+    [[ "$output" != *bpm::* ]]
+}
+
+# Legacy lines and the check of what a library does when it is loaded.
+
+unittest::case::library-legacy-lines-are-removed() {
+    local output
+
+    makeModule b
+    makeModule a "b=*"
+    printf '%s\n' '  bpm::include b  ' 'source bpm' 'bpm::include b # again' 'A_VALUE=1' >> bpm-modules/a/liba
+    output=$(bpm::bundleLibrary bpm-modules a a b 2> stderr) || return 1
+    [[ "$output" == *"A_VALUE=1"* ]] || return 1
+    ! grep -Eq 'bpm::include|bpm$' <<< "$output" || return 1
+    [[ "$(cat stderr)" == "WARN: a: removed the lines that load bpm from liba (line 2, 4, 5, 6). Update a for bpm 2: list its dependencies in bpm.ini instead." ]]
+}
+
+unittest::case::library-legacy-include-must-be-bundled() {
+    local output
+
+    makeModule a
+    echo "bpm::include other" >> bpm-modules/a/liba
+    output=$(bpm::bundleLibrary bpm-modules a a 2>&1) && return 1
+    [[ "$output" == *"bpm-modules/a/liba:4: a includes other, which is not bundled."* ]]
+}
+
+unittest::case::library-uses-bpm-functions-warns() {
+    local output
+
+    makeModule a
+    printf '%s\n' 'a::x() {' '    bpm::isSourced && return' '}' >> bpm-modules/a/liba
+    output=$(bpm::bundleLibrary bpm-modules a a 2>&1 > /dev/null) || return 1
+    [[ "$output" == *"bpm-modules/a/liba:5: a uses bpm::include or bpm::isSourced, which are not in a bundle."* ]]
+}
+
+# Writes the include file of package "a".
+#
+# $1 - Contents.
+writeLib() {
+    makeModule a
+    printf '%s\n' "$1" > bpm-modules/a/liba
+}
+
+unittest::case::library-definitions-are-allowed() {
+    local output
+
+    # A file, not "$(cat <<...)": Bash 3.2 misreads a case pattern's ")"
+    # inside a here-document inside "$(...)".
+    makeModule a
+    cat > bpm-modules/a/liba <<'LIB'
+#!/usr/bin/env bash
+# Comment
+. bpm
+bpm::include b
+
+A=1 B="two words" C+=x D[0]=y; E=$(printf '%s' "ok")
+LIST=(
+    one # comment
+    "two three"
+)
+TEXT='first line
+}
+second line'
+export A PATH="$PATH:/x"
+shopt -s extglob
+
+a::one() {
+    cat <<EOF
+}
+EOF
+    echo "${1:-}"
+}
+
+function a::two {
+    :
+}
+
+a::three() { :; }
+
+a::four()
+{
+    if true; then
+        echo "}"
+    fi
+}
+
+if [[ "${BASH_VERSINFO[0]}" -ge 3 ]]; then
+    a::five() {
+        echo new
+    }
+elif [[ -n "$(date +%N)" ]]; then
+    A_DATE=true
+else
+    a::five() {
+        echo old
+    }
+fi
+
+case "$OSTYPE" in
+    darwin* | bsd*)
+        A_OS=bsd
+        ;;
+
+    *)
+        a::os() {
+            :
+        }
+        ;;
+esac
+LIB
+    output=$(bpm::bundleLibrary bpm-modules a a b 2>&1 > out) || {
+        echo "$output"
+
+        return 1
+    }
+
+    # The library still works after the check.
+    # shellcheck disable=SC2016
+    output=$(env -i PATH=/usr/bin:/bin "$BASH" -c '. ./out; a::one x; a::five; echo "$TEXT"') || return 1
+    [[ "$output" == $'}\nx\nnew\nfirst line\n}\nsecond line' ]]
+}
+
+# Checks that a library is refused with an error naming the line.
+#
+# $1 - Library contents.
+# $2 - Line number.
+# $3 - Part of the expected message.
+expectRefused() {
+    local output
+
+    writeLib "$1"
+    output=$(bpm::bundleLibrary bpm-modules a a 2>&1 > /dev/null) && return 1
+    [[ "$output" == *"bpm-modules/a/liba:$2: a: "*"$3"* ]] || {
+        echo "Got: $output"
+
+        return 1
+    }
+}
+
+unittest::case::library-commands-are-refused() {
+    expectRefused $'# x\necho "hello"' 2 "only definitions are allowed at the top of a library" || return 1
+    expectRefused 'A=1 rm -rf x' 1 "only definitions" || return 1
+    expectRefused 'A=1; mkdir x' 1 "only definitions" || return 1
+    expectRefused 'A=1 > file' 1 "only definitions" || return 1
+    expectRefused 'set -e' 1 "only definitions" || return 1
+    expectRefused 'trap "echo" EXIT' 1 "only definitions" || return 1
+    expectRefused '. ./other' 1 "only definitions" || return 1
+    expectRefused $'A=(\n1\n)\nfor x in 1; do\n:\ndone' 4 "only definitions" || return 1
+    expectRefused $'if true; then\n    a::x() { :; }\n    a::x\nfi' 3 "only definitions"
+}
+
+unittest::case::library-declare-is-refused() {
+    local word
+
+    for word in declare typeset local readonly; do
+        expectRefused "$word A=1" 1 "'$word' is not allowed at the top of a library. Use a plain assignment" || return 1
+    done
+}
+
+unittest::case::library-unfinished-function-is-refused() {
+    local output
+
+    writeLib $'a::x() {\n    :\n  }'
+    output=$(bpm::bundleLibrary bpm-modules a a 2>&1 > /dev/null) && return 1
+    [[ "$output" == *"bpm-modules/a/liba: a: the end of a function or a statement was not found."* ]]
+}
+
+unittest::case::command-refused-library-keeps-output-file() {
+    makeProject
+    echo "echo hello" >> bpm-modules/a/liba
+    echo "old" > out
+    bpm bundle -o out "sub dir/script" 2> /dev/null && return 1
+    [[ "$(cat out)" == old ]]
 }
 
 # The command line.
