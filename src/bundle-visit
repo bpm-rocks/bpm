@@ -1,0 +1,61 @@
+#!/usr/bin/env bash
+# Internal to `bpm::bundleResolve`: a depth first visit of one package. Uses
+# and changes `resolveOrder`, `resolveStack` and `resolveMissingOk` from
+# `bpm::bundleResolve`.
+#
+# $1 - Modules folder.
+# $2 - Package name.
+# $3 - What needs the package, for error messages.
+#
+# Returns true (0) on success. Returns 1 when the package is not installed,
+# when there is a cycle, or when a dependency name is invalid.
+bpm::bundleVisit() {
+    local visitCycle visitDep visitDeps visitIndex
+
+    # shellcheck disable=SC2154
+    if array::contains "$2" ${resolveOrder[@]+"${resolveOrder[@]}"}; then
+        return 0
+    fi
+
+    # shellcheck disable=SC2154
+    if array::contains "$2" ${resolveStack[@]+"${resolveStack[@]}"}; then
+        visitCycle=""
+        visitIndex=0
+
+        # Show the cycle, starting where it starts.
+        while [[ "${resolveStack[visitIndex]}" != "$2" ]]; do
+            visitIndex=$((visitIndex + 1))
+        done
+
+        while [[ "$visitIndex" -lt "${#resolveStack[@]}" ]]; do
+            visitCycle="$visitCycle${resolveStack[visitIndex]} -> "
+            visitIndex=$((visitIndex + 1))
+        done
+
+        log::error "Dependency cycle: $visitCycle$2"
+
+        return 1
+    fi
+
+    if [[ ! -d "$1/$2" ]]; then
+        # shellcheck disable=SC2154
+        if [[ "$resolveMissingOk" == missing-ok ]]; then
+            return 0
+        fi
+
+        log::error "Dependency $2 (needed by $3) is not installed in $1"
+        log::error "Run 'bpm install' or 'bpm bundle --update'."
+
+        return 1
+    fi
+
+    resolveStack[${#resolveStack[@]}]=$2
+    bpm::bundleDependencies visitDeps "$1/$2/bpm.ini" || return 1
+
+    for visitDep in ${visitDeps[@]+"${visitDeps[@]}"}; do
+        bpm::bundleVisit "$1" "$visitDep" "$2" || return 1
+    done
+
+    unset "resolveStack[$((${#resolveStack[@]} - 1))]"
+    resolveOrder[${#resolveOrder[@]}]=$2
+}

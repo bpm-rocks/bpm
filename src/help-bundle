@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+# Help for `bpm bundle`. Shown by `bpm help bundle`.
+#
+# Returns nothing.
+bpm::help::bundle() {
+    cat <<'EOF_HELP'
+bpm bundle [--update] [--check] [-o FILE] SCRIPT
+
+Writes SCRIPT with all of the libraries it uses built in. The result runs
+without bpm, and never loads another bpm that may be in PATH. This is like
+running a C preprocessor on the bpm::include lines.
+
+The project is the folder with bpm.ini in SCRIPT's folder or a parent. The
+packages in its [dependencies] section, and their dependencies, must be
+installed in the bpm-modules folder next to bpm.ini ('bpm install').
+[devDependencies] are not bundled. Use - as SCRIPT to read it from stdin;
+the search for bpm.ini then starts in the current folder.
+
+The bundle starts with SCRIPT's #! line and a comment listing each bundled
+package with its version, where it was installed from and the SHA-256 of
+the downloaded archive. SCRIPT's first ". bpm" line is replaced by a small
+bpm::include and then each library, ordered so every library comes after
+the libraries it needs. bpm::include in the bundle succeeds for bundled
+libraries and fails with an error for any other. The output does not
+contain dates or paths, so bundling the same files gives the same bytes.
+
+Options:
+
+    -o FILE, --output FILE
+                Write the bundle to FILE instead of stdout. FILE is
+                replaced only when the bundle was made without errors, and
+                it is made executable.
+    --check     Do not write anything. Make the bundle and compare it with
+                FILE from -o. Exits with 1 and shows the differences when
+                FILE is missing or different. Use this in CI.
+    --update    Install the latest version of each dependency first, the
+                way 'bpm install' does, then bundle.
+
+Examples:
+
+    bpm bundle -o dist/my-tool my-tool
+    bpm bundle --check -o dist/my-tool my-tool
+    bpm bundle --update -o dist/my-tool my-tool
+EOF_HELP
+}

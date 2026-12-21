@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+# Reads the names of the runtime dependencies, the `[dependencies]` section,
+# from a `bpm.ini` file. `[devDependencies]` are not included. Names are
+# returned in lowercase, in the order they are listed.
+#
+# $1 - Target variable for the array of names.
+# $2 - INI file. When the file does not exist the list is empty.
+#
+# Returns true (0) on success. Returns 1 when a name is not a valid package
+# name.
+bpm::bundleDependencies() {
+    local depIniPrefix depKey depKeys depList depName
+
+    depList=()
+
+    if [[ -f "$2" ]]; then
+        ini::prefix depIniPrefix
+        ini::parse "$depIniPrefix" "$(cat "$2")"
+        ini::get depKeys "$depIniPrefix" dependencies
+
+        for depKey in ${depKeys[@]+"${depKeys[@]}"}; do
+            string::toLower depName "$depKey"
+
+            if ! bpm::isPackageName "$depName"; then
+                log::error "Invalid package name in $2: $depKey"
+
+                return 1
+            fi
+
+            depList[${#depList[@]}]=$depName
+        done
+    fi
+
+    local "$1" && assign::array "$1" ${depList[@]+"${depList[@]}"}
+}

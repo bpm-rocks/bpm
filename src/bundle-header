@@ -1,0 +1,53 @@
+#!/usr/bin/env bash
+# Writes the comment at the top of a bundle that lists the bundled packages.
+#
+# $1 - Modules folder.
+# $@ - Package names in load order.
+#
+# For each package this lists the version from its `bpm.ini` and what its
+# `.bpm-source` file says: where it was installed from and the SHA-256
+# checksum of the archive. Packages installed before bpm 1.2.0 have no
+# `.bpm-source` file; their source is shown as unknown. Folder installs have
+# no checksum.
+#
+# Returns nothing.
+bpm::bundleHeader() {
+    local headModules headPkg headSha headSpec headUrl headVersion
+
+    headModules=$1
+    shift
+    echo "# Bundled with \"bpm bundle\". Change the original script and bundle it"
+    echo "# again instead of editing this file."
+    echo "#"
+
+    if [[ "$#" -eq 0 ]]; then
+        echo "# No packages are bundled."
+    else
+        echo "# Bundled packages, in load order:"
+
+        for headPkg in "$@"; do
+            bpm::bundleIniValue headVersion "$headModules/$headPkg" package version
+            bpm::readSourceRecord headSpec "$headModules/$headPkg" spec
+            bpm::readSourceRecord headUrl "$headModules/$headPkg" url
+            bpm::readSourceRecord headSha "$headModules/$headPkg" sha256
+            echo "#"
+            echo "#   $headPkg ${headVersion:-(no version)}"
+
+            if [[ -n "$headUrl" ]]; then
+                echo "#     source: $headUrl"
+            elif [[ -n "$headSpec" ]]; then
+                echo "#     source: $headSpec"
+            else
+                echo "#     source: unknown (no .bpm-source; installed before bpm 1.2.0)"
+            fi
+
+            if [[ -n "$headSha" ]]; then
+                echo "#     sha256: $headSha"
+            else
+                echo "#     sha256: unknown"
+            fi
+        done
+    fi
+
+    echo ""
+}

@@ -1,0 +1,170 @@
+#!/usr/bin/env bash
+# Bundles a script and the libraries it uses into one file that runs
+# without bpm. See `bpm help bundle`.
+#
+# $@ - Options and the script, from the command line.
+#
+# The project is found by looking for `bpm.ini` in the script's folder and
+# its parents. When the script is `-` it is read from stdin and the search
+# starts in the current folder. Its `[dependencies]` must be installed in the
+# `bpm-modules` folder next to it.
+#
+# Returns true (0) on success. Returns 1 on errors and when `--check` finds
+# that the output file is not up to date.
+bpm::bundle() {
+    local bundleCheck bundleDir bundleEntry bundleIni bundleMode bundleModules bundleOutput bundlePkgs bundleStatus bundleTemp bundleTempEntry bundleUpdate
+
+    bundleCheck=false
+    bundleEntry=""
+    bundleOutput=""
+    bundleUpdate=false
+
+    while [[ "$#" -gt 0 ]]; do
+        case "$1" in
+            --check)
+                bundleCheck=true
+                ;;
+
+            --update)
+                bundleUpdate=true
+                ;;
+
+            -o | --output)
+                if [[ "$#" -lt 2 || -z "$2" ]]; then
+                    log::error "$1 needs a file name."
+
+                    return 1
+                fi
+
+                bundleOutput=$2
+                shift
+                ;;
+
+            --)
+                shift
+                break
+                ;;
+
+            -?*)
+                log::error "Unknown option: $1"
+
+                return 1
+                ;;
+
+            *)
+                break
+                ;;
+        esac
+
+        shift
+    done
+
+    if [[ "$#" -ne 1 ]]; then
+        log::error "Specify one script to bundle. Use 'bpm help bundle' for help."
+
+        return 1
+    fi
+
+    bundleEntry=$1
+
+    if $bundleCheck && [[ -z "$bundleOutput" ]]; then
+        log::error "--check needs the bundle to compare with: -o FILE"
+
+        return 1
+    fi
+
+    # Find the project.
+    if [[ "$bundleEntry" == "-" ]]; then
+        bundleDir=$PWD
+    elif [[ -f "$bundleEntry" ]]; then
+        bpm::bundleDirname bundleDir "$bundleEntry"
+        bundleDir=$(cd "$bundleDir" && pwd) || return 1
+    else
+        log::error "Script not found: $bundleEntry"
+
+        return 1
+    fi
+
+    if ! bundleIni=$(cd "$bundleDir" && bpm::findParentIni bundleIni && echo "$bundleIni"); then
+        log::error "No bpm.ini file found in $bundleDir or its parents."
+
+        return 1
+    fi
+
+    bundleModules="${bundleIni%/*}/bpm-modules"
+    log::debug "Bundle is using INI: $bundleIni"
+
+    if $bundleUpdate; then
+        bpm::bundleUpdate "$bundleIni" "$bundleModules" || return 1
+    fi
+
+    bpm::bundleResolve bundlePkgs "$bundleIni" "$bundleModules" || return 1
+    bpm::bundleCheckIncludes "$bundleModules" "$bundleEntry" ${bundlePkgs[@]+"${bundlePkgs[@]}"}
+
+    # Write to a temporary file. With -o it is next to the output, so it can
+    # be renamed into place and a failure never leaves half a file.
+    if [[ -n "$bundleOutput" ]] && ! $bundleCheck; then
+        bpm::bundleDirname bundleDir "$bundleOutput"
+        bundleTemp=$(mktemp "$bundleDir/.bpm-bundle.XXXXXX") || return 1
+    else
+        bundleTemp=$(mktemp "${TMPDIR:-/tmp}/bpm-bundle.XXXXXX") || return 1
+    fi
+
+    bundleTempEntry=""
+
+    if [[ "$bundleEntry" == "-" ]]; then
+        bundleTempEntry=$(mktemp "${TMPDIR:-/tmp}/bpm-bundle-entry.XXXXXX") || {
+            rm -f "$bundleTemp"
+
+            return 1
+        }
+        cat > "$bundleTempEntry"
+        bundleEntry=$bundleTempEntry
+    fi
+
+    bundleStatus=0
+    bpm::bundleGenerate "$bundleModules" "$bundleEntry" ${bundlePkgs[@]+"${bundlePkgs[@]}"} > "$bundleTemp" || bundleStatus=1
+
+    if [[ -n "$bundleTempEntry" ]]; then
+        rm -f "$bundleTempEntry"
+    fi
+
+    if [[ "$bundleStatus" -ne 0 ]]; then
+        rm -f "$bundleTemp"
+
+        return 1
+    fi
+
+    if $bundleCheck; then
+        if [[ ! -f "$bundleOutput" ]]; then
+            log::error "$bundleOutput does not exist. Run 'bpm bundle' without --check to make it."
+            bundleStatus=1
+        elif ! cmp -s "$bundleOutput" "$bundleTemp"; then
+            log::error "$bundleOutput is out of date. Bundle it again without --check. Differences:"
+            bpm::bundleDiff "$bundleOutput" "$bundleTemp" >&2
+            bundleStatus=1
+        fi
+
+        rm -f "$bundleTemp"
+
+        return "$bundleStatus"
+    fi
+
+    if [[ -z "$bundleOutput" ]]; then
+        cat "$bundleTemp" || bundleStatus=1
+        rm -f "$bundleTemp"
+
+        return "$bundleStatus"
+    fi
+
+    # mktemp makes the file readable only by its owner. Use the usual
+    # permissions for a new program instead.
+    bundleMode=$(umask)
+    printf -v bundleMode '%o' "$((0777 & ~0$bundleMode))"
+
+    if ! chmod "$bundleMode" "$bundleTemp" || ! mv -f "$bundleTemp" "$bundleOutput"; then
+        rm -f "$bundleTemp"
+
+        return 1
+    fi
+}

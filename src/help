@@ -26,7 +26,12 @@ Syntax:
 
 Commands:
 
-    help        Displays this help message.
+    bundle [--update] [--check] [-o FILE] SCRIPT
+                Writes SCRIPT with the libraries it uses built in, so it
+                runs without bpm. See 'bpm help bundle'.
+    help [TOPIC]
+                Displays this help message, or help about a command.
+                Topics: bundle.
     install [OPTIONS] [PACKAGE [VERSION]]
                 When used without PACKAGE and OPTIONS, this installs the
                 dependencies listed in bpm.ini. Otherwise, installs the

@@ -82,9 +82,40 @@ How Does It Work?
 Well, like many other programs out there, you can get a help message by running `bpm help`. It will tell you the limited amount of commands it supports.
 
 
-### `bpm help`
+### `bpm bundle [--update] [--check] [-o FILE] SCRIPT`
 
-This displays a simple help message.
+Makes a copy of `SCRIPT` with all of the libraries it uses built in, so it runs on machines without `bpm`. It works like a C preprocessor for `bpm::include`: the libraries are put where the script's `. bpm` line was, each one after the libraries it needs.
+
+    # Write the bundle to stdout.
+    bpm bundle bin/my-tool > dist/my-tool
+
+    # Or write it to a file. The file is only replaced when bundling worked,
+    # and it is made executable.
+    bpm bundle -o dist/my-tool bin/my-tool
+
+The libraries come from the [INI file] in the script's folder or the closest parent: everything in `[dependencies]` and their dependencies, as installed in `bpm-modules/` by `bpm install`. `[devDependencies]` are not bundled. It is an error when a dependency is not installed or when dependencies need each other in a cycle.
+
+* `--update` first installs the latest version of each dependency, the way `bpm install` does, then bundles.
+* `--check` writes nothing. It bundles again and compares the result with the file from `-o`. When they differ, it shows the differences and exits with 1. Use it in CI to make sure the bundle is up to date.
+* Use `-` as `SCRIPT` to read the script from stdin. The search for `bpm.ini` then starts in the current folder.
+
+The bundle starts with a comment that lists each bundled package, its version, where it was installed from and the SHA-256 checksum of the downloaded archive. `bpm install` records the last two in a `.bpm-source` file in each package's folder; packages installed with older versions of `bpm` show them as unknown until they are installed again. The bundle contains no dates and no paths from your machine, so bundling the same files always gives the same bytes.
+
+Inside the bundle, `bpm::include` does not search for files. It succeeds for bundled libraries and prints an error and returns 1 for anything else. `bpm::isSourced` works as usual. The bundle never loads a `bpm` from `$PATH`, so it works when none is installed and when a different version is.
+
+To bundle an existing script:
+
+1. Make sure the script loads its libraries with `. bpm` and `bpm::include NAME`.
+2. Put a `bpm.ini` in the script's folder or a parent and list the libraries under `[dependencies]` (see below). Only the top-level libraries are needed; their own dependencies are found automatically.
+3. Run `bpm install` next to `bpm.ini`, then `bpm bundle -o OUTPUT SCRIPT`.
+4. Commit both, and run `bpm bundle --check -o OUTPUT SCRIPT` in CI.
+
+`bpm bundle` warns when the script or a library has a `bpm::include NAME` line for a library that is not a dependency, because it would fail when the bundle runs.
+
+
+### `bpm help [TOPIC]`
+
+This displays a simple help message. `bpm help bundle` shows help for `bpm bundle`.
 
 
 ### `bpm install [OPTIONS] [PACKAGE [VERSION]]`
@@ -112,7 +143,7 @@ Without a script name, this lists the scripts.
 
 ### `bpm version`
 
-Shows the version of `bpm` and when it was built.
+Shows the version of `bpm`, and when it was built if the build recorded a date. Builds normally have no date, so building the same source always gives the same file.
 
 
 How to Leverage `bpm` Modules

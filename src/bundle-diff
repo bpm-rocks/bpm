@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# Shows how two bundles differ, for `bpm bundle --check`. Prints at most 40
+# lines of `diff -u` output and the number of lines that were left out.
+#
+# $1 - The existing bundle.
+# $2 - The bundle that was just made.
+#
+# Returns nothing.
+bpm::bundleDiff() {
+    local diffCount diffLine diffShown
+
+    diffCount=0
+    diffShown=0
+
+    while IFS= read -r diffLine; do
+        diffCount=$((diffCount + 1))
+
+        if [[ "$diffCount" -le 40 ]]; then
+            printf '%s\n' "$diffLine"
+            diffShown=$diffCount
+        fi
+    done < <(diff -u "$1" "$2")
+
+    if [[ "$diffCount" -gt "$diffShown" ]]; then
+        echo "... $((diffCount - diffShown)) more lines of differences"
+    fi
+}

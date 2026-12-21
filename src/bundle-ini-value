@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# Reads one value from an installed package's `bpm.ini`.
+#
+# $1 - Target variable.
+# $2 - Package folder.
+# $3 - Section.
+# $4 - Key.
+#
+# Sets the target to an empty string when the file or value is missing.
+#
+# Returns nothing.
+bpm::bundleIniValue() {
+    local valueIniPrefix valueResult
+
+    valueResult=""
+
+    if [[ -f "$2/bpm.ini" ]]; then
+        ini::prefix valueIniPrefix
+        ini::parse "$valueIniPrefix" "$(cat "$2/bpm.ini")"
+        ini::get valueResult "$valueIniPrefix" "$3" "$4"
+    fi
+
+    local "$1" && assign::value "$1" "$valueResult"
+}

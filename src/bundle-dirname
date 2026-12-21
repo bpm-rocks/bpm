@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+# Gets the folder part of a file name, like `dirname`, without running a
+# program. File names that start with `-` are fine.
+#
+# $1 - Target variable.
+# $2 - File name.
+#
+# Examples
+#
+#   bpm::bundleDirname dir "a/b/c"  # dir="a/b"
+#   bpm::bundleDirname dir "c"      # dir="."
+#   bpm::bundleDirname dir "/c"     # dir="/"
+#
+# Returns nothing.
+bpm::bundleDirname() {
+    local dirResult
+
+    dirResult=.
+
+    if [[ "$2" == */* ]]; then
+        dirResult=${2%/*}
+        dirResult=${dirResult:-/}
+    fi
+
+    local "$1" && assign::value "$1" "$dirResult"
+}

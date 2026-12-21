@@ -18,6 +18,11 @@ bpm() {
     shift
 
     case "$command" in
+        bundle)
+            # shellcheck disable=SC2068
+            bpm::bundle ${@+"$@"}
+            ;;
+
         help)
             # shellcheck disable=SC2068
             bpm::help ${@+"$@"}
