@@ -41,7 +41,7 @@ Information about the package. `include` is the file, relative to the package, t
 
 Packages this one needs. They are installed along with this package. The key is the package name: letters, numbers, `_`, `.` and `-`, not starting with `.`. The value says where to get it:
 
-* A version range for the [registry](https://github.com/bpm-rocks/registry): `*` (any), `^2.0.0`, `~1.2.3`, `2.x`, `>=1.2 <2`, `1.2.3 - 2.3.4`, `^1.0.0 || ^2.0.0`. The highest version in the registry's `[versions]` section that is in the range is installed; without `[versions]`, the package's `downloadUrl` is installed for any range, with a warning unless the range is `*`.
+* A version range for the [registry](https://github.com/bpm-rocks/registry): `*` (any), `^2.0.0`, `~1.2.3`, `2.x`, `>=1.2 <2`, `1.2.3 - 2.3.4`, `^1.0.0 || ^2.0.0`. The highest version in the registry's `[versions]` section that is in the range is installed; without `[versions]`, the package's optional `downloadUrl` is installed for any range, with a warning unless the range is `*`.
 * A local folder or archive (`.tar`, `.tar.gz`, `.tar.bz2`, `.zip`).
 * The URL of an archive.
 * A GitHub repository (bpm 2.2.0 and newer): `github:USER/REPO`, the highest tag that is a version, or `github:USER/REPO@REF`, where REF is a tag, a version range for the tags, a branch or a commit hash. See [GitHub repositories](../README.md#github-repositories).

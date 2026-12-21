@@ -12,9 +12,9 @@
 #     source: https://github.com/bpm-rocks/semver/archive/refs/tags/1.0.0.tar.gz
 #     sha256: e17bd59680e9e327e3688dfbef04109da199f6cbe2f06ad097f37f4d5d3f171e
 #
-#   is 2.0.0
-#     source: https://github.com/bpm-rocks/is/archive/refs/tags/2.0.0.tar.gz
-#     sha256: f4928e0694ca5f8943cbcb8068943d778d61e6673e561a136f34b01c6f43dd6e
+#   is 2.0.1
+#     source: https://github.com/bpm-rocks/is/archive/refs/tags/2.0.1.tar.gz
+#     sha256: 71ea9d3fe034b8fe5089ab0dae6d13aa0376c10bcb1fb7e2d59f55749a67cd45
 #
 #   assign 2.0.0
 #     source: https://github.com/bpm-rocks/assign/archive/refs/tags/2.0.0.tar.gz
@@ -32,9 +32,9 @@
 #     source: https://github.com/bpm-rocks/string/archive/refs/tags/2.1.0.tar.gz
 #     sha256: abaab45de7b80b6cabe21554a8c9d6c583e001056d65d87044ec93b110c63a5e
 #
-#   ini 2.0.0
-#     source: https://github.com/bpm-rocks/ini/archive/refs/tags/2.0.0.tar.gz
-#     sha256: 57e74a9909cf42e4e01e9d422a6624ff2b0f6654cf33461b51282a665f6a69b0
+#   ini 2.1.0
+#     source: https://github.com/bpm-rocks/ini/archive/refs/tags/2.1.0.tar.gz
+#     sha256: 44b82ae36e8261ca4200e563d5943698d7cf6e19c9b23eda837973a46f709eaf
 #
 #   log 2.0.0
 #     source: https://github.com/bpm-rocks/log/archive/refs/tags/2.0.0.tar.gz
@@ -987,7 +987,7 @@ sourced::isSourced && return
 
 # The other libraries in bpm.ini, which the rest of bpm needs.
 
-# --- bpm bundle: is 2.0.0, libis ---
+# --- bpm bundle: is 2.0.1, libis ---
 #!/usr/bin/env bash
 
 # Internal. Determine if the argument is a plain variable name: a letter or
@@ -1002,6 +1002,27 @@ sourced::isSourced && return
 # Returns true (0) for a plain variable name, false (1) otherwise.
 is::_isName() {
     [[ -n "${1-}" && "$1" != [0123456789]* && "$1" != *[!abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_]* ]]
+}
+
+
+# Internal. Write the `declare -p` output for a variable, so the caller can
+# see if it is an array. Run this only in a command substitution: it may
+# assign to the variable. It never fails, so an inherited ERR trap does not
+# run.
+#
+# Bash 4.3's `declare -p` fails for an array that is declared but has no
+# value (`local -a list`). Assigning an empty string makes it an array with
+# one element, so its attributes show. A variable that does not exist
+# becomes a plain variable, which is not an array. The assignment only
+# happens in the command substitution's subshell.
+#
+# $1 - The name to check. It must be a plain variable name.
+#
+# Returns 0.
+is::_declareArrayCheck() {
+    declare -p -- "$1" 2> /dev/null || {
+        printf -v "$1" "%s" "" 2> /dev/null && declare -p -- "$1" 2> /dev/null
+    } || :
 }
 
 
@@ -1039,7 +1060,12 @@ is::_isName() {
 # Returns false (1) otherwise.
 is::array() {
     is::_isName "${1-}" || return 1
-    [[ "$(declare -p -- "${1-}" 2> /dev/null)" == "declare -"[aA]* ]]
+
+    # The command substitution must not fail: Bash 3.2 and 4.0 run an
+    # inherited ERR trap (`set -E`, as strict mode uses) inside it, which
+    # prints a stack trace with the callers' arguments. See
+    # is::_declareArrayCheck.
+    [[ "$(is::_declareArrayCheck "$1")" == "declare -"[aA]* ]]
 }
 
 
@@ -1068,7 +1094,9 @@ is::array() {
 # array. Returns false (1) otherwise.
 is::associativeArray() {
     is::_isName "${1-}" || return 1
-    [[ "$(declare -p -- "${1-}" 2> /dev/null)" == "declare -A"* ]]
+
+    # See is::array.
+    [[ "$(is::_declareArrayCheck "$1")" == "declare -A"* ]]
 }
 
 
@@ -2357,7 +2385,7 @@ string::trimStrings() {
 
 
 
-# --- bpm bundle: ini 2.0.0, libini ---
+# --- bpm bundle: ini 2.1.0, libini ---
 #!/usr/bin/env bash
 #
 # Read INI files into memory. Needs array, assign, is and string; bpm loads
@@ -2390,6 +2418,12 @@ string::trimStrings() {
 #   ini::get target INI sectionName keyName
 #   # target="theValue"
 #
+# A key's value is a string when the key is written once and an array when
+# it is repeated. A string is written into the target without clearing it
+# first, so if the target already holds an array, the other elements stay.
+# Use `ini::getAll` or `ini::getLast` to read keys, especially keys that may
+# be repeated.
+#
 # Returns 1 if the target or prefix is not a valid variable name.
 ini::get() {
     local keyName target value
@@ -2417,6 +2451,95 @@ ini::get() {
 }
 
 
+# Retrieves every value of a key as an array, in the order they appeared.
+# A key that is written once gives an array with one value and a missing key
+# gives an empty array. The target is always replaced as a whole, so this is
+# the safe way to read keys that may be repeated, such as several `tag=`
+# lines.
+#
+# $1 - Target variable.
+# $2 - Prefix, required.
+# $3 - Section, required.
+# $4 - Key name, required.
+#
+# Examples
+#
+#   # [alpha]
+#   # tag = v1
+#   # tag = v2
+#
+#   ini::getAll tags INI alpha tag
+#   # tags=([0]="v1" [1]="v2")
+#
+#   ini::getAll tags INI alpha missing
+#   # tags=()
+#
+# Returns 1 if the target or prefix is not a valid variable name or if an
+# argument is missing.
+ini::getAll() {
+    local keyName target values
+
+    target=${1-}
+    ini::isName "$target" || return 1
+    [[ "$#" -ge 4 ]] || return 1
+    shift
+    ini::keyName keyName "$1" "$2" "$3" || return 1
+    values=()
+
+    if is::array "$keyName"; then
+        # keyName is a checked prefix plus hex digits, so this is safe.
+        # shellcheck disable=SC1087
+        eval "values=( \"\${$keyName[@]}\" )"
+    elif is::set "$keyName"; then
+        values=( "${!keyName}" )
+    fi
+
+    local "$target" && assign::array "$target" ${values[@]+"${values[@]}"}
+}
+
+
+# Retrieves the last value of a key as a string. Use this for keys that
+# should only be written once: when a key is repeated, the last one wins,
+# as in most INI readers. A missing key gives an empty string.
+#
+# $1 - Target variable.
+# $2 - Prefix, required.
+# $3 - Section, required.
+# $4 - Key name, required.
+#
+# Examples
+#
+#   # [alpha]
+#   # path = old
+#   # path = ~/src/alpha
+#
+#   ini::getLast path INI alpha path
+#   # path="~/src/alpha"
+#
+# Returns 1 if the target or prefix is not a valid variable name or if an
+# argument is missing.
+ini::getLast() {
+    local keyName target value
+
+    target=${1-}
+    ini::isName "$target" || return 1
+    [[ "$#" -ge 4 ]] || return 1
+    shift
+    ini::keyName keyName "$1" "$2" "$3" || return 1
+    value=
+
+    if is::array "$keyName"; then
+        # Lists are never sparse. Negative subscripts need Bash 4.3.
+        # shellcheck disable=SC1087
+        eval "value=\${$keyName[\${#$keyName[@]} - 1]}"
+    elif is::set "$keyName"; then
+        value=${!keyName}
+    fi
+
+    local "$target" && assign::value "$target" "$value"
+}
+
+
 # Private: Sets up a new, blank INI structure in memory.
 #
 # Hardcode the empty section name as the first entry. Required to have a
@@ -2431,6 +2554,29 @@ ini::initializePrefix() {
     assign::array "$1" ""
     ini::keyName emptySection "$1" ""
     assign::array "$emptySection"
+}
+
+
+# Private: Returns a section or key name as it is stored. Names are
+# uppercased, so they are case insensitive, unless the INI was parsed with
+# `--keep-case`.
+#
+# $1 - Target variable.
+# $2 - Prefix, required. It must already be checked with ini::isName.
+# $3 - Section or key name.
+#
+# Returns nothing.
+ini::caseName() {
+    local keepCase name
+
+    keepCase=${2}_KEEP_CASE
+    name=${3-}
+
+    if [[ -z "${!keepCase-}" ]]; then
+        string::toUpper name "$name"
+    fi
+
+    local "$1" && assign::value "$1" "$name"
 }
 
 
@@ -2450,7 +2596,8 @@ ini::isName() {
 
 
 # Encode a prefix, section and key in order to generate a safe variable name
-# for Bash. All section names and key names are case insensitive.
+# for Bash. Section names and key names are case insensitive unless the INI
+# was parsed with `--keep-case` (see `ini::parse`).
 #
 # $1 - Target variable for the generated name.
 # $2 - Prefix for environment variables, required.
@@ -2473,12 +2620,12 @@ ini::keyName() {
     name=$1
 
     if [[ $# -gt 1 ]]; then
-        string::toUpper part "$2"
+        ini::caseName part "$1" "$2"
         string::toHex part "$part"
         name+="_$part"
 
         if [[ $# -gt 2 ]]; then
-            string::toUpper part "$3"
+            ini::caseName part "$1" "$3"
             string::toHex part "$part"
             name+="_$part"
         fi
@@ -2490,13 +2637,22 @@ ini::keyName() {
 
 # Parses an INI file into the environment.
 #
-# $1 - Prefix for environment variables that will be assigned.
-# $2 - INI file contents
+# --keep-case - Optional. Keep the case of section and key names. They are
+#               stored as written and looked up exactly, so `[Alpha]` and
+#               `[alpha]` are two sections. Every function that uses this
+#               prefix follows the setting until the prefix is parsed again
+#               or removed with `ini::remove PREFIX`.
+# $1          - Prefix for environment variables that will be assigned.
+# $2          - INI file contents
 #
-# Lines starting with "#" or ";" (after leading whitespace) are comments and
-# are ignored. Comments after a value are kept as part of the value. A
-# backslash escapes the next character ("\\" is one backslash) and a
-# backslash at the end of a line joins it with the next line.
+# Lines starting with `#` or `;` (after leading whitespace) are comments and
+# are ignored. Comments after a value are kept as part of the value. Every
+# other line is read as it is: a backslash is an ordinary character, so
+# `path=C:\temp\` keeps both backslashes, and a line that ends with a
+# backslash is not joined with the next line. (Before 2.1.0, a backslash
+# escaped the next character and joined lines.) A key's value is everything
+# after the first `=`. Spaces around names and values are removed. The last
+# line does not need to end with a newline.
 #
 # Variables are stored in memory, encoded in hex to ensure the variable names
 # are valid variables.
@@ -2506,9 +2662,13 @@ ini::keyName() {
 #   PREFIX_SECTIONENCODED_KEYENCODED=value
 #
 # Duplicated section names are merged together. Duplicated keys will have their
-# values changed into an array so all of the values will be captured. For
+# values changed into an array so all of the values will be captured, in
+# order; read them with `ini::getAll` (every value) or `ini::getLast` (the
+# last value, for keys that should only be written once). For
 # example, the INI on the left will be parsed into variables similar to the
-# right side. Keep in mind that section names and keys are case insensitive.
+# right side. Keep in mind that section names and keys are case insensitive
+# unless `--keep-case` is used; then the names keep their case and only names
+# that are written the same are merged.
 #
 #     [Section1]       PREFIX=(SECTION1 SECTION2
 #     Key=value
@@ -2528,20 +2688,42 @@ ini::keyName() {
 # a prefix that matches a variable used inside these functions, such as
 # `value` or `sections`, does not work.
 #
+# Examples
+#
+#   ini::prefix prefix
+#   ini::parse --keep-case "$prefix" $'[Alpha]\nPath = ~/src/alpha'
+#   ini::get sections "$prefix"
+#   # sections=([0]="" [1]="Alpha")
+#   ini::getLast path "$prefix" Alpha Path
+#   # path="~/src/alpha"
+#
 # Returns 1 if the prefix is not a valid variable name.
 ini::parse() {
-    local IFS key line prefix section value
+    local IFS keepCase key line prefix section value
+
+    keepCase=
+
+    if [[ "${1-}" == --keep-case ]]; then
+        keepCase=true
+        shift
+    fi
 
     prefix=${1-}
     ini::isName "$prefix" || return 1
     section=
     IFS=$'\n'
+
+    if [[ -n "$keepCase" ]]; then
+        assign::value "${prefix}_KEEP_CASE" true
+    else
+        unset "${prefix}_KEEP_CASE"
+    fi
+
     ini::initializePrefix "$prefix"
 
-    # The line is read without -r on purpose: backslash escapes and line
-    # continuations have always been supported.
-    # shellcheck disable=SC2162
-    while read line; do
+    # The here-string below always ends with a newline, so the last line is
+    # read even when the contents do not end with one.
+    while read -r line; do
         string::trim line "$line"
 
         #: Skip comments starting with # or ;
@@ -2554,8 +2736,15 @@ ini::parse() {
             line=${line:1:${#line}-2}
             string::trim section "$line"
         elif [[ -n "$line" ]]; then
-            #: -r because backslashes were already handled above.
-            IFS="=" read -r key value <<< "$line"
+            #: Split at the first "=". `read` with IFS="=" would drop a
+            #: single "=" at the end of the value, as in "token=abc=".
+            key=${line%%=*}
+            value=
+
+            if [[ "$key" != "$line" ]]; then
+                value=${line#*=}
+            fi
+
             string::trim key "$key"
 
             if [[ -n "$key" ]]; then
@@ -2617,7 +2806,7 @@ ini::remove() {
         # Remove key from the section
         ini::keyName encoded "$1" "$2"
         ini::get keys "$1" "$2"
-        string::toUpper upper "$3"
+        ini::caseName upper "$1" "$3"
 
         # Only update an existing key list, otherwise removing a missing
         # key would create a list for a section that does not exist.
@@ -2644,7 +2833,7 @@ ini::remove() {
         # Remove the section from the list of sections
         ini::keyName encoded "$1"
         ini::get keys "$1"
-        string::toUpper upper "$2"
+        ini::caseName upper "$1" "$2"
 
         if array::contains "$upper" ${keys[@]+"${keys[@]}"}; then
             ini::removeFromList "$encoded" "$upper" "${keys[@]}"
@@ -2657,9 +2846,10 @@ ini::remove() {
             ini::remove "$1" "$key"
         done
 
-        # Remove the root section's key list and the list of sections
+        # Remove the root section's key list, the list of sections and the
+        # --keep-case setting
         ini::keyName encoded "$1" ""
-        unset "$encoded" "$1"
+        unset "$encoded" "$1" "${1}_KEEP_CASE"
     fi
 }
 
@@ -2716,9 +2906,9 @@ ini::set() {
 
     ini::get sections "$1"
 
-    string::toUpper sectionUpper "$2"
+    ini::caseName sectionUpper "$1" "$2"
     ini::keyName sectionEncoded "$1" "$2"
-    string::toUpper keyUpper "$3"
+    ini::caseName keyUpper "$1" "$3"
     ini::keyName keyEncoded "$1" "$2" "$3"
 
     if array::contains "$sectionUpper" ${sections[@]+"${sections[@]}"}; then

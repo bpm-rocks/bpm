@@ -196,7 +196,6 @@ The [registry] lists each package in `packages/NAME.ini`. bpm installs the highe
     description=Functions to determine properties of variables and functions.
     license=MIT
     projectUrl=https://github.com/bpm-rocks/is
-    downloadUrl=https://github.com/bpm-rocks/is/archive/refs/tags/1.1.0.tar.gz
     readmeUrl=https://raw.githubusercontent.com/bpm-rocks/is/{version}/README.md
 
     [versions]
@@ -204,7 +203,7 @@ The [registry] lists each package in `packages/NAME.ini`. bpm installs the highe
     1.1.0=https://github.com/bpm-rocks/is/archive/refs/tags/1.1.0.tar.gz
     2.0.0=https://github.com/bpm-rocks/is/archive/refs/tags/2.0.0.tar.gz
 
-bpm does not read `readmeUrl`: it is the README's Markdown source, with `{version}` for the version, which [the website](https://bpm-rocks.github.io/packages/) shows on the package's page. The [registry README][registry] describes every field. Without `[versions]`, bpm installs `downloadUrl` for any range, and warns when the range is not `*`. As in npm, prereleases (`2.0.0-rc.1`) only match ranges that name a prerelease of the same version. The version that was picked is recorded in the package's `.bpm-source` file. Set `BPM_REGISTRY_URL` to use another registry, such as a `file://` folder for tests.
+bpm does not read `readmeUrl`: it is the README's Markdown source, with `{version}` for the version, which [the website](https://bpm-rocks.github.io/packages/) shows on the package's page. The [registry README][registry] describes every field. `downloadUrl` in the `[NAME]` section is optional and the registry's packages leave it out: only a package without `[versions]` needs it, and then bpm installs it for any range, and warns when the range is not `*`. As in npm, prereleases (`2.0.0-rc.1`) only match ranges that name a prerelease of the same version. The version that was picked is recorded in the package's `.bpm-source` file. Set `BPM_REGISTRY_URL` to use another registry, such as a `file://` folder for tests.
 
 
 Writing a library
