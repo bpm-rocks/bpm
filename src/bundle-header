@@ -33,6 +33,13 @@ bpm::bundleHeader() {
             echo "#"
             echo "#   $headPkg ${headVersion:-(no version)}"
 
+            # Older or edited records may still have secrets in URLs.
+            bpm::publicUrl headUrl "$headUrl"
+            bpm::publicUrl headSpec "$headSpec"
+            headUrl=${headUrl//[![:print:]]/?}
+            headSpec=${headSpec//[![:print:]]/?}
+            headVersion=${headVersion//[![:print:]]/?}
+
             if [[ -n "$headUrl" ]]; then
                 echo "#     source: $headUrl"
             elif [[ -n "$headSpec" ]]; then

@@ -24,7 +24,8 @@ bpm::bundleCheckIncludes() {
     for checkName in "$@"; do
         bpm::bundleIniValue checkInclude "$checkModules/$checkName" package include
 
-        if [[ -n "$checkInclude" && -f "$checkModules/$checkName/$checkInclude" ]]; then
+        # Only read files that bpm::bundleGenerate will accept.
+        if [[ -n "$checkInclude" ]] && bpm::isInsidePackage "$checkModules/$checkName" "$checkInclude"; then
             checkFiles[${#checkFiles[@]}]="$checkModules/$checkName/$checkInclude"
         fi
     done

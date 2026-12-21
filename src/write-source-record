@@ -12,6 +12,13 @@
 # * `sha256` - Checksum of the downloaded or copied archive, when there was
 #   an archive and a checksum tool was available.
 #
+# URLs are recorded without user names, passwords, query strings and
+# fragments (see `bpm::publicUrl`), which may hold secrets.
+#
+# The package may already have a `.bpm-source` file, even one that is a
+# symbolic link to another file. It is replaced, never written through: the
+# record is written to a new file in the folder, then renamed.
+#
 # $1 - Package folder.
 # $2 - Version specifier.
 # $3 - URL, may be empty.
@@ -19,7 +26,9 @@
 #
 # Returns true (0) on success, 1 if the file can not be written.
 bpm::writeSourceRecord() {
-    local key value
+    local key recordTemp value
+
+    recordTemp=$(mktemp "$1/.bpm-source.XXXXXX") || return 1
 
     {
         echo "# Written by bpm install. Records where this package came from."
@@ -34,10 +43,24 @@ bpm::writeSourceRecord() {
             # One value per line.
             value=${value//$'\n'/ }
             value=${value//$'\r'/ }
+            bpm::publicUrl value "$value"
 
             if [[ -n "$value" ]]; then
                 printf '%s=%s\n' "$key" "$value"
             fi
         done
-    } > "$1/.bpm-source"
+    } > "$recordTemp" || {
+        rm -f "$recordTemp"
+
+        return 1
+    }
+
+    # Make it readable like other installed files; mktemp makes it private.
+    # Remove the old file first: if it is a link to a folder, "mv" would
+    # move the record into that folder.
+    if ! chmod 644 "$recordTemp" || ! rm -f "$1/.bpm-source" || ! mv -f "$recordTemp" "$1/.bpm-source"; then
+        rm -f "$recordTemp"
+
+        return 1
+    fi
 }

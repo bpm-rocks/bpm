@@ -52,6 +52,12 @@ bpm::bundleGenerate() {
 
                 return 1
             fi
+
+            if ! bpm::isInsidePackage "$genModules/$genPkg" "$genInclude"; then
+                log::error "Library $genPkg wants to include $genInclude but it is a symbolic link or leads outside of the package."
+
+                return 1
+            fi
         fi
     done
 

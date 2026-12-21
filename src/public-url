@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+# Removes the parts of a URL that may hold secrets before it is written to
+# `.bpm-source` or into a bundle: the user name and password
+# (`https://user:token@host/`), the query string (`?token=...`) and the
+# fragment. Values that are not URLs are returned unchanged.
+#
+# $1 - Target variable.
+# $2 - URL.
+#
+# Examples
+#
+#   bpm::publicUrl url "https://me:secret@example.com/a.tgz?token=x"
+#   # url="https://example.com/a.tgz"
+#
+# Returns nothing.
+bpm::publicUrl() {
+    local urlHost urlPath urlResult urlScheme
+
+    urlResult=$2
+
+    if [[ "$urlResult" == *://* ]]; then
+        urlResult=${urlResult%%\#*}
+        urlResult=${urlResult%%\?*}
+        urlScheme=${urlResult%%://*}
+        urlHost=${urlResult#*://}
+        urlPath=""
+
+        if [[ "$urlHost" == */* ]]; then
+            urlPath="/${urlHost#*/}"
+            urlHost=${urlHost%%/*}
+        fi
+
+        # The user name and password end at the last "@" of the host part.
+        urlHost=${urlHost##*@}
+        urlResult="$urlScheme://$urlHost$urlPath"
+    fi
+
+    local "$1" && assign::value "$1" "$urlResult"
+}

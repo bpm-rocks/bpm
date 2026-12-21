@@ -654,3 +654,137 @@ unittest::case::dirname() {
     bpm::bundleDirname dir "/c"
     [[ "$dir" == "/" ]]
 }
+
+# Security: symbolic links and secrets.
+
+unittest::case::source-record-does-not-follow-links() {
+    local value
+
+    mkdir pkg outside
+    echo "keep" > outside/file
+    ln -s ../outside/file pkg/.bpm-source
+    bpm::writeSourceRecord pkg "*" "" "" || return 1
+    [[ "$(cat outside/file)" == "keep" ]] || return 1
+    [[ -f pkg/.bpm-source && ! -L pkg/.bpm-source ]] || return 1
+
+    # A link to a folder is replaced too, not written into.
+    rm pkg/.bpm-source
+    ln -s ../outside pkg/.bpm-source
+    bpm::writeSourceRecord pkg "*" "" "" || return 1
+    [[ "$(echo outside/*)" == "outside/file" ]] || return 1
+    [[ ! -L pkg/.bpm-source ]] || return 1
+    [[ "$(echo pkg/.bpm-source.*)" == "pkg/.bpm-source.*" ]] || return 1
+
+    # A link is never read.
+    rm pkg/.bpm-source
+    echo "spec=secret" > outside/file
+    ln -s ../outside/file pkg/.bpm-source
+    bpm::readSourceRecord value pkg spec
+    [[ -z "$value" ]]
+}
+
+unittest::case::install-replaces-linked-source-record() {
+    mkdir -p archive/sample-master outside
+    echo "keep" > outside/file
+    bpmTest::write archive/sample-master/bpm.ini $'[package]\nname=sample'
+    ln -s "$PWD/outside/file" archive/sample-master/.bpm-source
+    tar czf sample.tar.gz -C archive sample-master
+    bpm::installPackage "$PWD/modules" "$PWD/modules/.bin" sample "$PWD/sample.tar.gz" > /dev/null || return 1
+    [[ "$(cat outside/file)" == "keep" ]] || return 1
+    grep -q '^sha256=' modules/sample/.bpm-source
+}
+
+unittest::case::public-url() {
+    local url
+
+    bpm::publicUrl url "https://user:p%40ss@example.com:8443/a/b.tar.gz?token=x&y=1#frag"
+    [[ "$url" == "https://example.com:8443/a/b.tar.gz" ]] || return 1
+    bpm::publicUrl url "https://u@example.com"
+    [[ "$url" == "https://example.com" ]] || return 1
+    bpm::publicUrl url "https://example.com/a@b/c"
+    [[ "$url" == "https://example.com/a@b/c" ]] || return 1
+    bpm::publicUrl url "../local@dir"
+    [[ "$url" == "../local@dir" ]] || return 1
+    bpm::publicUrl url "*"
+    [[ "$url" == "*" ]]
+}
+
+unittest::case::install-records-url-without-secrets() {
+    local value
+
+    mkdir -p archive/sample-master
+    bpmTest::write archive/sample-master/bpm.ini $'[package]\nname=sample'
+    tar czf sample.tar.gz -C archive sample-master
+
+    bpm::getUrl() {
+        cat "$TEST_TMP/project/sample.tar.gz"
+    }
+
+    bpm::installPackage "$PWD/modules" "$PWD/modules/.bin" sample "https://user:pass@example.invalid/s.tgz?token=abc" > /dev/null || return 1
+    bpm::readSourceRecord value modules/sample url
+    [[ "$value" == "https://example.invalid/s.tgz" ]] || return 1
+    bpm::readSourceRecord value modules/sample spec
+    [[ "$value" == "https://example.invalid/s.tgz" ]] || return 1
+    ! grep -Eq 'pass|token' modules/sample/.bpm-source
+}
+
+unittest::case::header-hides-secrets-in-old-records() {
+    local output
+
+    makeModule a
+    printf 'url=https://user:pass@example.com/a.tgz?token=abc\n' > bpm-modules/a/.bpm-source
+    writeScript $'. bpm'
+    output=$(bpm::bundleGenerate bpm-modules script a) || return 1
+    [[ "$output" == *"#     source: https://example.com/a.tgz"$'\n'* ]] || return 1
+    [[ "$output" != *pass* && "$output" != *token* ]]
+}
+
+unittest::case::is-inside-package() {
+    mkdir -p pkg/sub outside
+    echo x > pkg/lib
+    echo x > pkg/sub/lib
+    echo secret > outside/secret
+    ln -s ../outside/secret pkg/link
+    ln -s lib pkg/inner-link
+    ln -s ../outside pkg/dirlink
+    bpm::isInsidePackage pkg lib || return 1
+    bpm::isInsidePackage pkg sub/lib || return 1
+    bpm::isInsidePackage pkg link && return 1
+    bpm::isInsidePackage pkg inner-link && return 1
+    bpm::isInsidePackage pkg dirlink/secret && return 1
+    bpm::isInsidePackage pkg ../outside/secret && return 1
+    bpm::isInsidePackage pkg missing && return 1
+
+    # The package folder itself may be a link.
+    ln -s pkg pkg-link
+    bpm::isInsidePackage pkg-link sub/lib
+}
+
+unittest::case::generate-rejects-linked-include() {
+    local output
+
+    mkdir outside
+    echo "SECRET CONTENT" > outside/secret
+    makeModule a
+    rm bpm-modules/a/liba
+    ln -s "$PWD/outside/secret" bpm-modules/a/liba
+    bpmTest::write bpm.ini $'[dependencies]\na=*'
+    writeScript $'. bpm'
+    output=$(bpm bundle script 2>&1) && return 1
+    [[ "$output" != *"SECRET CONTENT"* ]] || return 1
+    [[ "$output" == *"symbolic link"* ]]
+}
+
+unittest::case::generate-rejects-include-in-linked-folder() {
+    local output
+
+    mkdir outside
+    echo "SECRET CONTENT" > outside/secret
+    makeModule a
+    ln -s "$PWD/outside" bpm-modules/a/lib
+    sed -i.bak 's|^include=.*|include=lib/secret|' bpm-modules/a/bpm.ini
+    bpmTest::write bpm.ini $'[dependencies]\na=*'
+    writeScript $'. bpm'
+    output=$(bpm bundle script 2>&1) && return 1
+    [[ "$output" != *"SECRET CONTENT"* ]]
+}

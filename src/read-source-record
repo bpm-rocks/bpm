@@ -6,7 +6,8 @@
 # $2 - Package folder.
 # $3 - Key (`spec`, `url` or `sha256`).
 #
-# Sets the target to an empty string when the file or the key is missing.
+# Sets the target to an empty string when the file or the key is missing,
+# or when the file is a symbolic link.
 #
 # Returns nothing.
 bpm::readSourceRecord() {
@@ -14,7 +15,8 @@ bpm::readSourceRecord() {
 
     result=""
 
-    if [[ -f "$2/.bpm-source" ]]; then
+    # A package could ship the file as a link to some other file.
+    if [[ -f "$2/.bpm-source" && ! -L "$2/.bpm-source" ]]; then
         while IFS= read -r line || [[ -n "$line" ]]; do
             if [[ "$line" == "$3="* ]]; then
                 result=${line#*=}

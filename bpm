@@ -5475,7 +5475,8 @@ bpm::bundleCheckIncludes() {
     for checkName in "$@"; do
         bpm::bundleIniValue checkInclude "$checkModules/$checkName" package include
 
-        if [[ -n "$checkInclude" && -f "$checkModules/$checkName/$checkInclude" ]]; then
+        # Only read files that bpm::bundleGenerate will accept.
+        if [[ -n "$checkInclude" ]] && bpm::isInsidePackage "$checkModules/$checkName" "$checkInclude"; then
             checkFiles[${#checkFiles[@]}]="$checkModules/$checkName/$checkInclude"
         fi
     done
@@ -5638,6 +5639,12 @@ bpm::bundleGenerate() {
 
                 return 1
             fi
+
+            if ! bpm::isInsidePackage "$genModules/$genPkg" "$genInclude"; then
+                log::error "Library $genPkg wants to include $genInclude but it is a symbolic link or leads outside of the package."
+
+                return 1
+            fi
         fi
     done
 
@@ -5718,6 +5725,13 @@ bpm::bundleHeader() {
             bpm::readSourceRecord headSha "$headModules/$headPkg" sha256
             echo "#"
             echo "#   $headPkg ${headVersion:-(no version)}"
+
+            # Older or edited records may still have secrets in URLs.
+            bpm::publicUrl headUrl "$headUrl"
+            bpm::publicUrl headSpec "$headSpec"
+            headUrl=${headUrl//[![:print:]]/?}
+            headSpec=${headSpec//[![:print:]]/?}
+            headVersion=${headVersion//[![:print:]]/?}
 
             if [[ -n "$headUrl" ]]; then
                 echo "#     source: $headUrl"
@@ -6608,6 +6622,42 @@ bpm::installPackage() {
 }
 
 
+# Determines if a file named in a package's `bpm.ini` really is inside the
+# package. `bpm::isRelativePath` only checks the name; this also checks
+# symbolic links. The file must exist, must not be a symbolic link, and the
+# folder it is in, with every symbolic link resolved, must be the package
+# folder or a folder inside it. Otherwise a package could point its include
+# file or a program at any file on the system, such as `~/.ssh/id_rsa`.
+#
+# $1 - Package folder.
+# $2 - Path inside the package, from `bpm.ini`.
+#
+# Examples
+#
+#   bpm::isInsidePackage bpm-modules/is libis     # true
+#   bpm::isInsidePackage bpm-modules/is ../x      # false
+#   bpm::isInsidePackage bpm-modules/is link      # false when link is a
+#                                                 # symbolic link
+#
+# Returns true (0) when the file is inside the package, 1 otherwise.
+bpm::isInsidePackage() {
+    local fileDir packageDir
+
+    bpm::isRelativePath "${2-}" || return 1
+    [[ -f "$1/$2" && ! -L "$1/$2" ]] || return 1
+    fileDir=.
+
+    if [[ "$2" == */* ]]; then
+        fileDir=${2%/*}
+    fi
+
+    # "cd -P" and "pwd -P" resolve symbolic links on every supported Bash.
+    packageDir=$(cd -P "$1" && pwd -P) || return 1
+    fileDir=$(cd -P "$1/$fileDir" && pwd -P) || return 1
+    [[ "$fileDir" == "$packageDir" || "$fileDir" == "$packageDir/"* ]]
+}
+
+
 # Determines if a string is a safe package name. Package names come from
 # the command line and from the `bpm.ini` files of downloaded packages. They
 # are used as a directory name inside the library folder and as part of the
@@ -6655,8 +6705,8 @@ bpm::isRelativePath() {
 # $3 - INI prefix.
 #
 # Returns true (0) on success or when the package has no include file.
-# Returns 1 when the include file is outside the package, does not exist,
-# or the wrapper can not be written.
+# Returns 1 when the include file is outside the package (also through a
+# symbolic link), does not exist, or the wrapper can not be written.
 bpm::linkIncludeFile() {
     local include quoted
 
@@ -6676,6 +6726,12 @@ bpm::linkIncludeFile() {
 
     if [[ ! -f "$1/$2/$include" ]]; then
         log::error "Library wants to include $include but file does not exist."
+
+        return 1
+    fi
+
+    if ! bpm::isInsidePackage "$1/$2" "$include"; then
+        log::error "Library wants to include $include but it is a symbolic link or leads outside of the package."
 
         return 1
     fi
@@ -6712,8 +6768,9 @@ EOF
 # a global install.
 #
 # Returns true (0) on success or when there are no programs. Returns 1 when
-# a program is outside the package, does not exist, would replace a file
-# that bpm did not generate, or the wrapper can not be written.
+# a program is outside the package (also through a symbolic link), does
+# not exist, would replace a file that bpm did not generate, or the wrapper
+# can not be written.
 bpm::linkPrograms() {
     local dest libFolderResolved oldPwd programs quoted src
 
@@ -6748,6 +6805,12 @@ bpm::linkPrograms() {
 
         if [[ ! -f "$1/$3/$dest" ]]; then
             log::error "File does not exist: $1/$3/$dest"
+
+            return 1
+        fi
+
+        if ! bpm::isInsidePackage "$1/$3" "$dest"; then
+            log::error "Program is a symbolic link or leads outside of the package: $dest"
 
             return 1
         fi
@@ -6839,6 +6902,46 @@ bpm::prependToPath() {
 }
 
 
+# Removes the parts of a URL that may hold secrets before it is written to
+# `.bpm-source` or into a bundle: the user name and password
+# (`https://user:token@host/`), the query string (`?token=...`) and the
+# fragment. Values that are not URLs are returned unchanged.
+#
+# $1 - Target variable.
+# $2 - URL.
+#
+# Examples
+#
+#   bpm::publicUrl url "https://me:secret@example.com/a.tgz?token=x"
+#   # url="https://example.com/a.tgz"
+#
+# Returns nothing.
+bpm::publicUrl() {
+    local urlHost urlPath urlResult urlScheme
+
+    urlResult=$2
+
+    if [[ "$urlResult" == *://* ]]; then
+        urlResult=${urlResult%%\#*}
+        urlResult=${urlResult%%\?*}
+        urlScheme=${urlResult%%://*}
+        urlHost=${urlResult#*://}
+        urlPath=""
+
+        if [[ "$urlHost" == */* ]]; then
+            urlPath="/${urlHost#*/}"
+            urlHost=${urlHost%%/*}
+        fi
+
+        # The user name and password end at the last "@" of the host part.
+        urlHost=${urlHost##*@}
+        urlResult="$urlScheme://$urlHost$urlPath"
+    fi
+
+    local "$1" && assign::value "$1" "$urlResult"
+}
+
+
 # Reads one value from a package's `.bpm-source` file. See
 # `bpm::writeSourceRecord`.
 #
@@ -6846,7 +6949,8 @@ bpm::prependToPath() {
 # $2 - Package folder.
 # $3 - Key (`spec`, `url` or `sha256`).
 #
-# Sets the target to an empty string when the file or the key is missing.
+# Sets the target to an empty string when the file or the key is missing,
+# or when the file is a symbolic link.
 #
 # Returns nothing.
 bpm::readSourceRecord() {
@@ -6854,7 +6958,8 @@ bpm::readSourceRecord() {
 
     result=""
 
-    if [[ -f "$2/.bpm-source" ]]; then
+    # A package could ship the file as a link to some other file.
+    if [[ -f "$2/.bpm-source" && ! -L "$2/.bpm-source" ]]; then
         while IFS= read -r line || [[ -n "$line" ]]; do
             if [[ "$line" == "$3="* ]]; then
                 result=${line#*=}
@@ -7024,6 +7129,13 @@ bpm::version() {
 # * `sha256` - Checksum of the downloaded or copied archive, when there was
 #   an archive and a checksum tool was available.
 #
+# URLs are recorded without user names, passwords, query strings and
+# fragments (see `bpm::publicUrl`), which may hold secrets.
+#
+# The package may already have a `.bpm-source` file, even one that is a
+# symbolic link to another file. It is replaced, never written through: the
+# record is written to a new file in the folder, then renamed.
+#
 # $1 - Package folder.
 # $2 - Version specifier.
 # $3 - URL, may be empty.
@@ -7031,7 +7143,9 @@ bpm::version() {
 #
 # Returns true (0) on success, 1 if the file can not be written.
 bpm::writeSourceRecord() {
-    local key value
+    local key recordTemp value
+
+    recordTemp=$(mktemp "$1/.bpm-source.XXXXXX") || return 1
 
     {
         echo "# Written by bpm install. Records where this package came from."
@@ -7046,12 +7160,26 @@ bpm::writeSourceRecord() {
             # One value per line.
             value=${value//$'\n'/ }
             value=${value//$'\r'/ }
+            bpm::publicUrl value "$value"
 
             if [[ -n "$value" ]]; then
                 printf '%s=%s\n' "$key" "$value"
             fi
         done
-    } > "$1/.bpm-source"
+    } > "$recordTemp" || {
+        rm -f "$recordTemp"
+
+        return 1
+    }
+
+    # Make it readable like other installed files; mktemp makes it private.
+    # Remove the old file first: if it is a link to a folder, "mv" would
+    # move the record into that folder.
+    if ! chmod 644 "$recordTemp" || ! rm -f "$1/.bpm-source" || ! mv -f "$recordTemp" "$1/.bpm-source"; then
+        rm -f "$recordTemp"
+
+        return 1
+    fi
 }
 
 
