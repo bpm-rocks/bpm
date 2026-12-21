@@ -17,12 +17,15 @@
 # not replace other programs, such as ones in `/usr/bin` during a global
 # install.
 #
+# Every program is checked before any wrapper is written. When a wrapper can
+# not be written, the wrappers written so far are removed again.
+#
 # Returns true (0) on success or when there are no programs. Returns 1 when
 # NAME is not a plain file name, when FILE is outside the package (also
 # through a symbolic link) or does not exist, when the wrapper would replace
 # a file that bpm did not generate, or when it can not be written.
 bpm::linkPrograms() {
-    local dest isSourced libFolderResolved name oldPwd programs quoted
+    local dest dests failed i isSourced libFolderResolved name names oldPwd programs quoted written
 
     ini::get programs "$4" install
 
@@ -39,6 +42,9 @@ bpm::linkPrograms() {
     cd "$1/$3" || return 1
     libFolderResolved=$PWD
     cd "$oldPwd" || return 1
+
+    names=()
+    dests=()
 
     for name in "${programs[@]}"; do
         ini::get dest "$4" install "$name"
@@ -79,15 +85,28 @@ bpm::linkPrograms() {
             return 1
         fi
 
-        if [[ ! -d "$2" ]]; then
-            mkdir -p "$2" || return 1
-        fi
-
         if [[ -e "$2/$name" || -L "$2/$name" ]] && ! grep -q "^# Generated command file for bpm$" "$2/$name" 2> /dev/null; then
             log::error "Refusing to replace a file that bpm did not create: $2/$name"
 
             return 1
         fi
+
+        names[${#names[@]}]=$name
+        dests[${#dests[@]}]=$dest
+    done
+
+    if [[ ! -d "$2" ]]; then
+        mkdir -p "$2" || return 1
+    fi
+
+    failed=false
+    written=()
+    i=0
+
+    while [[ "$i" -lt "${#names[@]}" ]]; do
+        name=${names[i]}
+        dest=${dests[i]}
+        i=$((i + 1))
 
         # The path comes from the package. Quote it so it can not break out
         # of the generated script.
@@ -97,7 +116,8 @@ bpm::linkPrograms() {
         # Remove an old wrapper first. Writing to it would follow it if it
         # were a symbolic link.
         rm -f "${2:?}/${name:?}"
-        cat > "$2/$name" <<EOF || return 1
+        written[${#written[@]}]="$2/$name"
+        cat > "$2/$name" <<EOF || failed=true
 #!/usr/bin/env bash
 # Generated command file for bpm
 $isSourced
@@ -108,6 +128,17 @@ else
     $quoted \${@+"\$@"}
 fi
 EOF
-        chmod 755 "$2/$name" || return 1
+        $failed || chmod 755 "$2/$name" || failed=true
+
+        if $failed; then
+            break
+        fi
     done
+
+    if $failed; then
+        log::error "Unable to write the program $name: $2/$name"
+        rm -f "${written[@]}"
+
+        return 1
+    fi
 }

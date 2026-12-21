@@ -149,12 +149,82 @@ unittest::case::installs-dependencies() {
 }
 
 unittest::case::failed-dependency-is-an-error() {
-    makePackage source $'[dependencies]\nmissing=/does/not/exist'
-    bpm::installPackage "$PWD/modules" "$PWD/modules/.bin" sample "$PWD/source" > /dev/null 2>&1 && return 1
+    local output
 
-    # The package itself is installed. Only the dependency failed.
-    [[ -d modules/sample ]] || return 1
-    [[ ! -e modules/missing ]]
+    makePackage source $'[package]\ninclude=libsample\n[install]\nsample=bin/sample\n[dependencies]\nmissing=/does/not/exist\nchild='"$PWD/child-source"
+    makePackage child-source $'[package]\nname=child'
+    output=$(bpm::installPackage "$PWD/modules" "$PWD/modules/.bin" sample "$PWD/source" 2>&1 > /dev/null) && return 1
+    [[ "$output" == *"Unable to download package missing: /does/not/exist"* ]] || return 1
+    [[ "$output" == *"Could not install sample: its dependency missing failed to install."* ]] || return 1
+
+    # The package is removed so a later install tries again. Its other
+    # dependencies stay.
+    [[ ! -e modules/sample && ! -e modules/missing ]] || return 1
+    [[ ! -e modules/.include/sample && ! -e modules/.bin/sample ]] || return 1
+    [[ -d modules/child ]] || return 1
+
+    # Once the dependency is there, installing again works.
+    makePackage missing-source $'[package]\nname=missing'
+    makePackage source $'[package]\ninclude=libsample\n[install]\nsample=bin/sample\n[dependencies]\nmissing='"$PWD"$'/missing-source\nchild='"$PWD/child-source"
+    bpm::installPackage "$PWD/modules" "$PWD/modules/.bin" sample "$PWD/source" > /dev/null || return 1
+    [[ -d modules/missing && -f modules/.include/sample && -x modules/.bin/sample ]]
+}
+
+unittest::case::failed-nested-dependency-is-an-error() {
+    local output
+
+    # sample -> child -> grandchild, which is not in the registry.
+    export BPM_REGISTRY_URL="file://$PWD/registry"
+    mkdir -p registry/packages
+    makePackage source $'[package]\ninclude=libsample\n[dependencies]\nchild='"$PWD/child-source"
+    makePackage child-source $'[package]\nname=child\ninclude=libsample\n[dependencies]\ngrandchild=^1.0.0'
+    output=$(bpm::installPackage "$PWD/modules" "$PWD/modules/.bin" sample "$PWD/source" 2>&1 > /dev/null) && return 1
+    [[ "$output" == *"grandchild is not in the registry, or the registry could not be reached"* ]] || return 1
+    [[ "$output" == *"Could not install grandchild (^1.0.0): unable to download or copy it."* ]] || return 1
+    [[ "$output" == *"Could not install child: its dependency grandchild failed to install."* ]] || return 1
+    [[ "$output" == *"Could not install sample: its dependency child failed to install."* ]] || return 1
+    [[ ! -e modules/sample && ! -e modules/child && ! -e modules/grandchild ]] || return 1
+    [[ ! -e modules/.include/sample && ! -e modules/.include/child ]]
+}
+
+unittest::case::failed-program-removes-the-package() {
+    local output
+
+    makePackage source $'[package]\ninclude=libsample\n[install]\nsample=bin/sample\nother=bin/missing'
+    output=$(bpm::installPackage "$PWD/modules" "$PWD/modules/.bin" sample "$PWD/source" 2>&1 > /dev/null) && return 1
+    [[ "$output" == *"File does not exist: $PWD/modules/sample/bin/missing"* ]] || return 1
+    [[ "$output" == *"Could not install sample: unable to set up its programs from [install]."* ]] || return 1
+
+    # Nothing is left behind, not even the program that was fine.
+    [[ ! -e modules/sample && ! -e modules/.include/sample ]] || return 1
+    [[ ! -e modules/.bin/sample && ! -e modules/.bin/other ]]
+}
+
+unittest::case::failed-include-removes-the-package() {
+    local output
+
+    makePackage source $'[package]\ninclude=does-not-exist\n[install]\nsample=bin/sample'
+    output=$(bpm::installPackage "$PWD/modules" "$PWD/modules/.bin" sample "$PWD/source" 2>&1 > /dev/null) && return 1
+    [[ "$output" == *"Could not install sample: unable to set up its include file."* ]] || return 1
+    [[ ! -e modules/sample && ! -e modules/.include/sample && ! -e modules/.bin/sample ]] || return 1
+
+    # Installing again tries again instead of saying it is installed.
+    output=$(bpm::installPackage "$PWD/modules" "$PWD/modules/.bin" sample "$PWD/source" 2>&1 > /dev/null) && return 1
+    [[ "$output" == *"Could not install sample"* ]]
+}
+
+unittest::case::failed-program-write-removes-written-programs() {
+    makePackage source $'[install]\none=bin/sample\ntwo=bin/sample\nthree=bin/sample'
+
+    # Running as root ignores file permissions, so make one write fail.
+    chmod() {
+        [[ "${2-}" != */two ]] && command chmod ${@+"$@"}
+    }
+
+    bpm::installPackage "$PWD/modules" "$PWD/modules/.bin" sample "$PWD/source" > /dev/null 2>&1 && return 1
+    unset -f chmod
+    [[ ! -e modules/sample ]] || return 1
+    [[ ! -e modules/.bin/one && ! -e modules/.bin/two && ! -e modules/.bin/three ]]
 }
 
 unittest::case::missing-include-file-is-an-error() {
@@ -210,7 +280,7 @@ unittest::case::registry-download-failure-is-an-error() {
     }
 
     mkdir modules
-    strict::run result bpm::downloadPackageFromRegistry "$PWD/modules" sample "*"
+    strict::run result bpm::downloadPackageFromRegistry "$PWD/modules" sample "*" 2> /dev/null
     [[ "$result" == 2 ]]
 }
 
@@ -230,7 +300,7 @@ unittest::case::registry-archive-that-is-not-an-archive-is-an-error() {
     }
 
     mkdir modules
-    strict::run result bpm::downloadPackageFromRegistry "$PWD/modules" sample "*"
+    strict::run result bpm::downloadPackageFromRegistry "$PWD/modules" sample "*" 2> /dev/null
     [[ "$result" == 3 ]]
 }
 
@@ -396,4 +466,77 @@ unittest::case::package-without-bpm-ini-warns() {
     output=$(bpm::installPackage "$PWD/modules" "$PWD/bin" sample "$PWD/source" 2>&1) || return 1
     [[ "$output" == *"WARN: sample has no bpm.ini, so 'bpm::include sample' will not find it."* ]] || return 1
     [[ -f modules/sample/libsample ]]
+}
+
+unittest::case::registry-missing-archive-is-an-error() {
+    local output
+
+    makeRegistry $'[versions]\n1.0.0=file://'"$PWD"$'/registry/gone-1.0.0.tar.gz' 1.0.0
+    output=$(bpm::installPackage "$PWD/modules" "$PWD/bin" sample "^1.0.0" 2>&1 > /dev/null) && return 1
+    [[ "$output" == *"Unable to download sample from file://$PWD/registry/gone-1.0.0.tar.gz"* ]] || return 1
+    [[ "$output" == *"Could not install sample (^1.0.0): unable to download or copy it."* ]] || return 1
+    [[ ! -e modules/sample ]]
+}
+
+unittest::case::registry-corrupt-archive-is-an-error() {
+    local output
+
+    makeRegistry $'[versions]\n1.0.0=file://'"$PWD"$'/registry/sample-1.0.0.tar.gz' 1.0.0
+    echo "not an archive" > registry/sample-1.0.0.tar.gz
+    output=$(bpm::installPackage "$PWD/modules" "$PWD/bin" sample "^1.0.0" 2>&1 > /dev/null) && return 1
+    [[ "$output" == *"Unable to expand the archive of sample from file://$PWD/registry/sample-1.0.0.tar.gz"* ]] || return 1
+    [[ ! -e modules/sample ]]
+}
+
+# bpm install with real packages: every failure is reported, the other
+# packages are still installed, and the status is 1.
+
+unittest::case::install-reports-every-failure() {
+    local output result
+
+    makeRegistry $'[versions]\n1.0.0=file://'"$PWD"$'/registry/sample-1.0.0.tar.gz' 1.0.0
+    makePackage good-source $'[package]\nname=good\ninclude=libsample'
+    makePackage bad-include $'[package]\nname=bad\ninclude=nope'
+    mkdir project
+    bpmTest::write project/bpm.ini $'[dependencies]\nnot-there=*\ngood=../good-source\nsample=^9.0.0\n[devDependencies]\nbad=../bad-include\nlater=../good-source'
+    cd project || return 1
+    strict::run result bpm::install > /dev/null 2> ../stderr
+    output=$(< ../stderr)
+    [[ "$result" == 1 ]] || return 1
+    [[ "$output" == *"not-there is not in the registry"* ]] || return 1
+    [[ "$output" == *"No version of sample in the registry matches ^9.0.0"* ]] || return 1
+    [[ "$output" == *"Could not install bad: unable to set up its include file."* ]] || return 1
+    [[ "$output" == *"Failed to install 3 of 5 packages: not-there sample bad"* ]] || return 1
+    [[ -f bpm-modules/.include/good && -f bpm-modules/.include/later ]] || return 1
+    [[ ! -e bpm-modules/not-there && ! -e bpm-modules/sample && ! -e bpm-modules/bad ]] || return 1
+
+    # Nothing is half installed, so running it again fails again.
+    strict::run result bpm::install > /dev/null 2>&1
+    [[ "$result" == 1 ]]
+}
+
+unittest::case::install-succeeds-when-all-install() {
+    local result
+
+    makeRegistry $'[versions]\n1.0.0=file://'"$PWD"$'/registry/sample-1.0.0.tar.gz' 1.0.0
+    mkdir project
+    bpmTest::write project/bpm.ini $'[dependencies]\nsample=^1.0.0'
+    cd project || return 1
+    strict::run result bpm::install > /dev/null 2>&1
+    [[ "$result" == 0 && -f bpm-modules/.include/sample ]]
+}
+
+unittest::case::install-name-failure-leaves-bpm-ini-alone() {
+    local before result
+
+    makeRegistry "" 0.0.1
+    mkdir project
+    bpmTest::write project/bpm.ini $'[dependencies]\nsample=*'
+    before=$(< project/bpm.ini)
+    cd project || return 1
+    strict::run result bpm::install not-there > /dev/null 2>&1
+    [[ "$result" == 1 ]] || return 1
+    [[ "$(< bpm.ini)" == "$before" && ! -e bpm-modules/not-there ]] || return 1
+    strict::run result bpm::install sample > /dev/null 2>&1
+    [[ "$result" == 0 && "$(< bpm.ini)" == "$before" ]]
 }

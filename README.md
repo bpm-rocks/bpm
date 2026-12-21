@@ -55,6 +55,8 @@ Without `PACKAGE`, installs the `[dependencies]` and `[devDependencies]` of the 
 
 A value is a range when it has no `/`, does not start with `.` and is a valid range; anything else is a folder, archive or URL. Write local paths with a `/` (`./1.0`) when they could look like a range.
 
+`bpm install` exits 1 if any package or dependency fails, after trying all of them and naming each failure on stderr; a failed package is removed, so running it again retries it. `bpm install PACKAGE` never changes `bpm.ini`. (Before 2.1.2 only the last package counted.)
+
 An installed package is not replaced. When it is outside the requested range, `bpm install` warns; remove its folder and install again to change it. bpm refuses a package whose `bpm=` range does not include this bpm, and warns about a package without `bpm.ini`, because `bpm::include` can not load it.
 
 Programs listed in a package's `[install]` section, as `NAME=FILE`, get a small wrapper named NAME in the program folder (`bpm-modules/.bin/`, `~/.bpm/.bin/` or `/usr/bin/`). Running the wrapper runs FILE; sourcing it sources FILE. An existing file that bpm did not make is never replaced.

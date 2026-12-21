@@ -52,7 +52,7 @@ if [[ -n "${BPM_LOADED-}" ]] && sourced::isSourced 2> /dev/null; then
     return 0
 fi
 
-BPM_VERSION="2.1.1"
+BPM_VERSION="2.1.2"
 BPM_BUILD_DATE=""
 BPM_GLOBAL_PATH=/usr/lib/bpm-modules
 
@@ -7113,7 +7113,13 @@ bpm::downloadPackageFromFile() {
     mkdir -p "$dest" || return 1
     cp "$3" "$dest/.bpm-archive" || return 1
     checksum=$(bpm::sha256 "$dest/.bpm-archive" || :)
-    bpm::expandArchive "$dest" ".bpm-archive" || return 3
+
+    if ! bpm::expandArchive "$dest" ".bpm-archive"; then
+        log::error "Unable to expand the archive of $2 from $3"
+
+        return 3
+    fi
+
     rm "$dest/.bpm-archive" || return 1
     bpm::fixPackageNesting "$dest" || return 1
     bpm::writeSourceRecord "$dest" "$3" "" "$checksum"
@@ -7138,9 +7144,21 @@ bpm::downloadPackageFromHttp() {
     dest="$1/$2"
     mkdir -p "$dest" || return 1
     log::debug "Downloading: $3"
-    bpm::getUrl "$3" > "$dest/.bpm-archive" || return 2
+
+    if ! bpm::getUrl "$3" > "$dest/.bpm-archive"; then
+        log::error "Unable to download $2 from $3"
+
+        return 2
+    fi
+
     checksum=$(bpm::sha256 "$dest/.bpm-archive" || :)
-    bpm::expandArchive "$dest" ".bpm-archive" || return 3
+
+    if ! bpm::expandArchive "$dest" ".bpm-archive"; then
+        log::error "Unable to expand the archive of $2 from $3"
+
+        return 3
+    fi
+
     rm "$dest/.bpm-archive" || return 1
     bpm::fixPackageNesting "$dest" || return 1
     bpm::writeSourceRecord "$dest" "$3" "$3" "$checksum"
@@ -7171,14 +7189,15 @@ bpm::downloadPackageFromHttp() {
 # descriptor, if no version is in the range or if the archive can not be
 # expanded.
 bpm::downloadPackageFromRegistry() {
-    local best checksum compared definitionPrefix dest iniData url version versions
+    local best checksum compared definitionPrefix dest iniData iniUrl url version versions
 
     # Download INI from website
     log::debug "Loading package information from registry: $2"
-    iniData=$(bpm::getUrl "${BPM_REGISTRY_URL:-https://raw.githubusercontent.com/bpm-rocks/registry/master}/packages/$2.ini" || :)
+    iniUrl="${BPM_REGISTRY_URL:-https://raw.githubusercontent.com/bpm-rocks/registry/master}/packages/$2.ini"
+    iniData=$(bpm::getUrl "$iniUrl" || :)
 
     if [[ -z "$iniData" ]]; then
-        log::error "Unable to download package information from registry. Package not found."
+        log::error "$2 is not in the registry, or the registry could not be reached: $iniUrl"
 
         return 3
     fi
@@ -7217,7 +7236,7 @@ bpm::downloadPackageFromRegistry() {
     fi
 
     if [[ -z "$url" ]]; then
-        log::error "No download URL in the package's information."
+        log::error "The registry has no download URL for $2."
 
         return 3
     fi
@@ -7225,9 +7244,21 @@ bpm::downloadPackageFromRegistry() {
     dest="$1/$2"
     mkdir -p "$dest" || return 1
     log::debug "Downloading: $url"
-    bpm::getUrl "$url" > "$dest/.bpm-archive" || return 2
+
+    if ! bpm::getUrl "$url" > "$dest/.bpm-archive"; then
+        log::error "Unable to download $2 from $url"
+
+        return 2
+    fi
+
     checksum=$(bpm::sha256 "$dest/.bpm-archive" || :)
-    bpm::expandArchive "$dest" ".bpm-archive" || return 3
+
+    if ! bpm::expandArchive "$dest" ".bpm-archive"; then
+        log::error "Unable to expand the archive of $2 from $url"
+
+        return 3
+    fi
+
     rm "$dest/.bpm-archive" || return 1
     bpm::fixPackageNesting "$dest" || return 1
     bpm::writeSourceRecord "$dest" "$3" "$url" "$checksum" "$best"
@@ -7510,13 +7541,18 @@ EOF_HELP
 #
 # See `bpm::installPackage()` for more details.
 #
-# This returns true (0) on success. Returns 1 when there is nothing to install,
-# when an option is not known, when `bpm.ini` needs a different version of
-# bpm (`[package] bpm=RANGE`), when the versions in `bpm.ini` conflict, or
-# when the last package fails to install. The other packages are still
-# installed when one fails.
+# `bpm install NAME` does not change `bpm.ini`. List the package in its
+# `[dependencies]` to keep it.
+#
+# This returns true (0) when every package is installed. Returns 1 when
+# there is nothing to install, when an option is not known, when `bpm.ini`
+# can not be read, when it needs a different version of bpm
+# (`[package] bpm=RANGE`), when the versions in `bpm.ini` conflict, or when
+# any package or any of their dependencies fails to install. The other
+# packages are still installed when one fails, and each failure is reported
+# on stderr with the name of the package.
 bpm::install() {
-    local binDir iniFile iniPrefix libDir package result userInstall versionVar
+    local binDir failed iniData iniFile iniPrefix libDir package result userInstall versionVar
 
     BPM_INSTALL_LIST=()
     userInstall=false
@@ -7529,8 +7565,14 @@ bpm::install() {
         fi
 
         log::debug "Install is using INI: $iniFile"
+        if ! iniData=$(cat "$iniFile"); then
+            log::error "Unable to read $iniFile"
+
+            return 1
+        fi
+
         ini::prefix iniPrefix
-        ini::parse "$iniPrefix" "$(cat "$iniFile")"
+        ini::parse "$iniPrefix" "$iniData"
         bpm::checkBpmVersion "$iniPrefix" "$iniFile" || return 1
         bpm::packagesFromIni "$iniFile" dependencies || return 1
         bpm::packagesFromIni "$iniFile" devDependencies || return 1
@@ -7571,23 +7613,28 @@ bpm::install() {
     fi
 
     # Now install everything. Keep going when one package fails so the
-    # others still get installed.
-    #
-    # The result is the result of the last package, as it always was. Many
-    # bpm.ini files list devDependencies that are not in the registry (such
-    # as embed-docs), so failing when any package fails would make
-    # "bpm install" fail in those projects.
-    result=0
+    # others still get installed, and fail at the end.
+    failed=()
 
     if [[ "${#BPM_INSTALL_LIST[@]}" -gt 0 ]]; then
         for package in "${BPM_INSTALL_LIST[@]}"; do
             string::toHex versionVar "$package"
             versionVar="BPM_INSTALL_LIST_$versionVar"
-            result=0
-            bpm::installPackage "$libDir" "$binDir" "$package" "${!versionVar}" || result=$?
+
+            if ! bpm::installPackage "$libDir" "$binDir" "$package" "${!versionVar}"; then
+                string::toLower package "$package"
+                failed[${#failed[@]}]=$package
+            fi
         done
     else
         log::debug "No packages to install."
+    fi
+
+    result=0
+
+    if [[ "${#failed[@]}" -gt 0 ]]; then
+        log::error "Failed to install ${#failed[@]} of ${#BPM_INSTALL_LIST[@]} packages: ${failed[*]}"
+        result=1
     fi
 
     if $userInstall && [[ "$result" -eq 0 ]]; then
@@ -7639,6 +7686,12 @@ bpm::install() {
 # When the package is already installed it is not changed. If the version
 # specifier is a range that the installed version is not in, this warns.
 #
+# The dependencies are installed before the include file and the programs
+# are set up. When anything fails, the package is removed again, with its
+# include file and programs, so it is not left half installed and a later
+# install tries it again. Its dependencies that did install are kept. Each
+# failure is reported on stderr with the name of the package.
+#
 # This returns true (0) on success. Returns 1 if the package name is invalid,
 # if there is any issue downloading the package, if it needs a different
 # version of bpm, if its include file or programs can not be set up, or if a
@@ -7674,7 +7727,7 @@ bpm::installPackage() {
     echo "Installing $package"
 
     if ! bpm::downloadPackage "$1" "$package" "$4"; then
-        log::error "Error downloading package."
+        log::error "Could not install $package (${4:-*}): unable to download or copy it."
 
         # Remove the partially installed package so a later install does
         # not treat it as already installed.
@@ -7699,19 +7752,40 @@ bpm::installPackage() {
         return 1
     fi
 
-    # Install
+    # Install any dependencies. Keep going when one fails so all of the
+    # failures are reported.
     result=0
-    bpm::linkIncludeFile "$1" "$package" "$packagePrefix" || result=1
-    bpm::linkPrograms "$1" "$2" "$package" "$packagePrefix" || result=1
-
-    # Install any dependencies
     ini::get dependencies "$packagePrefix" dependencies
 
     if [[ "${#dependencies[@]}" -gt 0 ]]; then
         for dependency in "${dependencies[@]}"; do
             ini::get version "$packagePrefix" dependencies "$dependency"
-            bpm::installPackage "$1" "$2" "$dependency" "$version" || result=1
+
+            if ! bpm::installPackage "$1" "$2" "$dependency" "$version"; then
+                string::toLower dependency "$dependency"
+                log::error "Could not install $package: its dependency $dependency failed to install."
+                result=1
+            fi
         done
+    fi
+
+    if [[ "$result" -eq 0 ]] && ! bpm::linkIncludeFile "$1" "$package" "$packagePrefix"; then
+        log::error "Could not install $package: unable to set up its include file."
+        result=1
+    fi
+
+    if [[ "$result" -eq 0 ]] && ! bpm::linkPrograms "$1" "$2" "$package" "$packagePrefix"; then
+        log::error "Could not install $package: unable to set up its programs from [install]."
+        result=1
+    fi
+
+    if [[ "$result" -ne 0 ]]; then
+        # bpm::linkPrograms removes the programs it wrote when it fails.
+        if grep -q "^# Generated include file for bpm$" "$1/.include/$package" 2> /dev/null; then
+            rm -f "$1/.include/$package"
+        fi
+
+        rm -rf "${1:?}/${package:?}"
     fi
 
     return "$result"
@@ -7888,12 +7962,15 @@ EOF
 # not replace other programs, such as ones in `/usr/bin` during a global
 # install.
 #
+# Every program is checked before any wrapper is written. When a wrapper can
+# not be written, the wrappers written so far are removed again.
+#
 # Returns true (0) on success or when there are no programs. Returns 1 when
 # NAME is not a plain file name, when FILE is outside the package (also
 # through a symbolic link) or does not exist, when the wrapper would replace
 # a file that bpm did not generate, or when it can not be written.
 bpm::linkPrograms() {
-    local dest isSourced libFolderResolved name oldPwd programs quoted
+    local dest dests failed i isSourced libFolderResolved name names oldPwd programs quoted written
 
     ini::get programs "$4" install
 
@@ -7910,6 +7987,9 @@ bpm::linkPrograms() {
     cd "$1/$3" || return 1
     libFolderResolved=$PWD
     cd "$oldPwd" || return 1
+
+    names=()
+    dests=()
 
     for name in "${programs[@]}"; do
         ini::get dest "$4" install "$name"
@@ -7950,15 +8030,28 @@ bpm::linkPrograms() {
             return 1
         fi
 
-        if [[ ! -d "$2" ]]; then
-            mkdir -p "$2" || return 1
-        fi
-
         if [[ -e "$2/$name" || -L "$2/$name" ]] && ! grep -q "^# Generated command file for bpm$" "$2/$name" 2> /dev/null; then
             log::error "Refusing to replace a file that bpm did not create: $2/$name"
 
             return 1
         fi
+
+        names[${#names[@]}]=$name
+        dests[${#dests[@]}]=$dest
+    done
+
+    if [[ ! -d "$2" ]]; then
+        mkdir -p "$2" || return 1
+    fi
+
+    failed=false
+    written=()
+    i=0
+
+    while [[ "$i" -lt "${#names[@]}" ]]; do
+        name=${names[i]}
+        dest=${dests[i]}
+        i=$((i + 1))
 
         # The path comes from the package. Quote it so it can not break out
         # of the generated script.
@@ -7968,7 +8061,8 @@ bpm::linkPrograms() {
         # Remove an old wrapper first. Writing to it would follow it if it
         # were a symbolic link.
         rm -f "${2:?}/${name:?}"
-        cat > "$2/$name" <<EOF || return 1
+        written[${#written[@]}]="$2/$name"
+        cat > "$2/$name" <<EOF || failed=true
 #!/usr/bin/env bash
 # Generated command file for bpm
 $isSourced
@@ -7979,8 +8073,19 @@ else
     $quoted \${@+"\$@"}
 fi
 EOF
-        chmod 755 "$2/$name" || return 1
+        $failed || chmod 755 "$2/$name" || failed=true
+
+        if $failed; then
+            break
+        fi
     done
+
+    if $failed; then
+        log::error "Unable to write the program $name: $2/$name"
+        rm -f "${written[@]}"
+
+        return 1
+    fi
 }
 
 

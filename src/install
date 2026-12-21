@@ -24,13 +24,18 @@
 #
 # See `bpm::installPackage()` for more details.
 #
-# This returns true (0) on success. Returns 1 when there is nothing to install,
-# when an option is not known, when `bpm.ini` needs a different version of
-# bpm (`[package] bpm=RANGE`), when the versions in `bpm.ini` conflict, or
-# when the last package fails to install. The other packages are still
-# installed when one fails.
+# `bpm install NAME` does not change `bpm.ini`. List the package in its
+# `[dependencies]` to keep it.
+#
+# This returns true (0) when every package is installed. Returns 1 when
+# there is nothing to install, when an option is not known, when `bpm.ini`
+# can not be read, when it needs a different version of bpm
+# (`[package] bpm=RANGE`), when the versions in `bpm.ini` conflict, or when
+# any package or any of their dependencies fails to install. The other
+# packages are still installed when one fails, and each failure is reported
+# on stderr with the name of the package.
 bpm::install() {
-    local binDir iniFile iniPrefix libDir package result userInstall versionVar
+    local binDir failed iniData iniFile iniPrefix libDir package result userInstall versionVar
 
     BPM_INSTALL_LIST=()
     userInstall=false
@@ -43,8 +48,14 @@ bpm::install() {
         fi
 
         log::debug "Install is using INI: $iniFile"
+        if ! iniData=$(cat "$iniFile"); then
+            log::error "Unable to read $iniFile"
+
+            return 1
+        fi
+
         ini::prefix iniPrefix
-        ini::parse "$iniPrefix" "$(cat "$iniFile")"
+        ini::parse "$iniPrefix" "$iniData"
         bpm::checkBpmVersion "$iniPrefix" "$iniFile" || return 1
         bpm::packagesFromIni "$iniFile" dependencies || return 1
         bpm::packagesFromIni "$iniFile" devDependencies || return 1
@@ -85,23 +96,28 @@ bpm::install() {
     fi
 
     # Now install everything. Keep going when one package fails so the
-    # others still get installed.
-    #
-    # The result is the result of the last package, as it always was. Many
-    # bpm.ini files list devDependencies that are not in the registry (such
-    # as embed-docs), so failing when any package fails would make
-    # "bpm install" fail in those projects.
-    result=0
+    # others still get installed, and fail at the end.
+    failed=()
 
     if [[ "${#BPM_INSTALL_LIST[@]}" -gt 0 ]]; then
         for package in "${BPM_INSTALL_LIST[@]}"; do
             string::toHex versionVar "$package"
             versionVar="BPM_INSTALL_LIST_$versionVar"
-            result=0
-            bpm::installPackage "$libDir" "$binDir" "$package" "${!versionVar}" || result=$?
+
+            if ! bpm::installPackage "$libDir" "$binDir" "$package" "${!versionVar}"; then
+                string::toLower package "$package"
+                failed[${#failed[@]}]=$package
+            fi
         done
     else
         log::debug "No packages to install."
+    fi
+
+    result=0
+
+    if [[ "${#failed[@]}" -gt 0 ]]; then
+        log::error "Failed to install ${#failed[@]} of ${#BPM_INSTALL_LIST[@]} packages: ${failed[*]}"
+        result=1
     fi
 
     if $userInstall && [[ "$result" -eq 0 ]]; then

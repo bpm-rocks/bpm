@@ -17,9 +17,21 @@ bpm::downloadPackageFromHttp() {
     dest="$1/$2"
     mkdir -p "$dest" || return 1
     log::debug "Downloading: $3"
-    bpm::getUrl "$3" > "$dest/.bpm-archive" || return 2
+
+    if ! bpm::getUrl "$3" > "$dest/.bpm-archive"; then
+        log::error "Unable to download $2 from $3"
+
+        return 2
+    fi
+
     checksum=$(bpm::sha256 "$dest/.bpm-archive" || :)
-    bpm::expandArchive "$dest" ".bpm-archive" || return 3
+
+    if ! bpm::expandArchive "$dest" ".bpm-archive"; then
+        log::error "Unable to expand the archive of $2 from $3"
+
+        return 3
+    fi
+
     rm "$dest/.bpm-archive" || return 1
     bpm::fixPackageNesting "$dest" || return 1
     bpm::writeSourceRecord "$dest" "$3" "$3" "$checksum"

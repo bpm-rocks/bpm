@@ -128,14 +128,46 @@ unittest::case::install-failure-is-reported() {
 }
 
 unittest::case::install-continues-after-a-failure() {
-    bpmTest::write bpm.ini $'[dependencies]\nfail-me=*\nworks=*'
+    local output
 
-    # The result is the result of the last package. This keeps "bpm install"
-    # working in projects that list a missing devDependency.
+    bpmTest::write bpm.ini $'[dependencies]\nfail-me=*\nworks=*\n[devDependencies]\nfail-too=*'
+
+    # Any failure fails the install, not only the last package.
+    output=$(bpm::install 2>&1 > /dev/null) && return 1
+    [[ "$output" == *"Failed to install 2 of 3 packages: fail-me fail-too"* ]] || return 1
+
+    # All were attempted.
+    bpm::install > /dev/null 2>&1 && return 1
+    [[ "${#INSTALLED[@]}" == 3 ]]
+}
+
+unittest::case::install-all-succeed() {
+    bpmTest::write bpm.ini $'[dependencies]\none=*\n[devDependencies]\ntwo=*'
     bpm::install > /dev/null 2>&1 || return 1
-
-    # Both were attempted.
     [[ "${#INSTALLED[@]}" == 2 ]]
+}
+
+unittest::case::install-unreadable-ini-stops() {
+    local output
+
+    bpmTest::write bpm.ini $'[dependencies]\none=*'
+
+    # Running as root ignores file permissions, so make reading fail.
+    cat() {
+        [[ "${1-}" != */bpm.ini ]] && command cat ${@+"$@"}
+    }
+
+    output=$(bpm::install 2>&1) && return 1
+    unset -f cat
+    [[ "$output" == *"Unable to read $TEST_TMP/bpm.ini"* ]] || return 1
+    [[ "${#INSTALLED[@]}" == 0 ]]
+}
+
+unittest::case::install-one-package-failure-fails() {
+    local output
+
+    output=$(bpm::install fail-me 2>&1 > /dev/null) && return 1
+    [[ "$output" == *"Failed to install 1 of 1 packages: fail-me"* ]]
 }
 
 unittest::case::install-last-package-failure-is-reported() {
