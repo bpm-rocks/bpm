@@ -3571,9 +3571,10 @@ bpm() {
 # `bpm-modules` folder next to it. A script in the project may also include
 # the project's own library; see `bpm::bundleOwnName`.
 #
-# `--check` does not use the installed packages or the registry. It downloads
-# the archives in the output file's header (see `bpm::bundleRestore`), bundles
-# with those and compares, so new releases never make it fail.
+# `--check` does not use the installed packages. It downloads the archives in
+# the output file's header, after checking that they are from where
+# `bpm.ini` says (see `bpm::bundleRestore`), bundles with those and compares.
+# New releases never make it fail.
 # `--outdated` reports them instead (see `bpm::bundleOutdated`).
 #
 # Returns true (0) on success, also when `--outdated` lists packages. Returns
@@ -3581,7 +3582,7 @@ bpm() {
 # date.
 bpm::bundle() {
     # bundleOwnDir and bundleOwnName are used by bpm::bundlePackageDir,
-    # bundleCheckFile by bpm::bundleVisit, and header* are set by
+    # bundleCheckFile by bpm::bundleRestore, and header* are set by
     # bpm::bundleReadHeader.
     # shellcheck disable=SC2034
     local bundleCheck bundleCheckFile bundleDir bundleEntry bundleIni bundleMode bundleModules bundleOutdated bundleOutput bundleOwnDir bundleOwnName bundlePkgs bundleStatus bundleTemp bundleTempEntry bundleTempModules bundleUpdate headerNames headerShas headerUrls headerVersions
@@ -3757,9 +3758,8 @@ bpm::bundle() {
         # shellcheck disable=SC2034
         bundleCheckFile=$bundleOutput
 
-        if ! bpm::bundleCheckRanges "$bundleOutput" "$bundleIni" ||
-            ! bundleTempModules=$(mktemp -d "${TMPDIR:-/tmp}/bpm-bundle-modules.XXXXXX") ||
-            ! bpm::bundleRestore "$bundleTempModules" "$bundleModules"; then
+        if ! bundleTempModules=$(mktemp -d "${TMPDIR:-/tmp}/bpm-bundle-modules.XXXXXX") ||
+            ! bpm::bundleRestore "$bundleTempModules" "$bundleModules" "$bundleIni" ""; then
             bundleStatus=1
         fi
 
@@ -3833,85 +3833,167 @@ bpm::bundle() {
 }
 
 
-# Checks that the versions in a bundle's header are what the project's
-# `[dependencies]` ask for, for `bpm bundle --check`.
+# Checks that a URL is one that `bpm::downloadPackageFromGithub` makes for a
+# repository and REF, for `bpm bundle --check`.
+#
+# $1 - The URL from the bundle's header.
+#
+# Uses `githubUser`, `githubRepo` and `githubRef` from `bpm::parseGithubSpec`.
+#
+# The URL must start with `https://github.com` (or `$BPM_GITHUB_URL`) and
+# `/USER/REPO/archive/`, in any capitalization. What follows depends on REF:
+#
+# * None, `*` or a range: `refs/tags/VERSION.tar.gz` with a version in it.
+# * A tag: `refs/tags/REF.tar.gz`. This goes before a range, as in install.
+# * A commit: `COMMIT.tar.gz` with the full hash, starting with REF, or with
+#   REF exactly as written, which is what `bpm install` downloads.
+# * None or a branch: `COMMIT.tar.gz` with a full hash. Which commit can not be
+#   checked: the branch moves. GitHub also serves commits of forks this way,
+#   so name a tag, a range or a commit to be safe.
+#
+# Returns true (0) when the URL is allowed, 1 otherwise.
+# The github* variables are the caller's.
+# shellcheck disable=SC2154
+bpm::bundleCheckGithub() {
+    local hubPrefix hubRef hubRest hubStart
+
+    hubRef=$githubRef
+    [[ "$hubRef" != "*" ]] || hubRef=""
+    bpm::publicUrl hubPrefix "${BPM_GITHUB_URL:-https://github.com}"
+    hubPrefix="$hubPrefix/$githubUser/$githubRepo/archive/"
+    hubRest=${1:${#hubPrefix}}
+    string::toLower hubStart "${1:0:${#hubPrefix}}"
+    string::toLower hubPrefix "$hubPrefix"
+    [[ "$hubStart" == "$hubPrefix" && "$hubRest" == *.tar.gz ]] || return 1
+    hubRest=${hubRest%.tar.gz}
+
+    if [[ "$hubRest" == refs/tags/* ]]; then
+        hubRest=${hubRest#refs/tags/}
+        [[ -z "$hubRef" || "$hubRest" != "$hubRef" ]] || return 0
+        bpm::isVersion "$hubRest" && bpm::isVersionRange "$hubRef" && semver::satisfies "$hubRest" "${hubRef:-*}" 2> /dev/null
+
+        return "$?"
+    fi
+
+    if [[ -n "$hubRef" ]] && bpm::isVersionRange "$hubRef"; then
+        return 1
+    fi
+
+    if [[ "$hubRef" =~ ^[0123456789abcdefABCDEF]{7,40}$ ]]; then
+        [[ "$hubRest" != "$hubRef" ]] || return 0
+        string::toLower hubRef "$hubRef"
+        [[ "$hubRest" == "$hubRef"* ]] || return 1
+    fi
+
+    [[ "$hubRest" =~ ^[0123456789abcdef]{40,64}$ ]]
+}
+
+
+# Checks that an archive in a bundle's header is one that `bpm install` would
+# use for a dependency, for `bpm bundle --check`. Without this, somebody who
+# can change the header could point it at any archive.
 #
 # $1 - The bundle, for error messages.
-# $2 - The project's `bpm.ini` file.
+# $2 - What needs the package, for error messages.
+# $3 - Package name.
+# $4 - Version specifier from the `bpm.ini` that needs the package.
+# $5 - The URL in the header. Empty when there is none.
+# $6 - The version in the header. Empty when there is none.
 #
-# Uses the arrays from `bpm::bundleReadHeader`.
+# * Version range: the version must be in the range, and the URL must be the
+#   registry's URL for that version. The registry is only asked about this
+#   version, so newer releases do not matter. For a package without versions
+#   in the registry, the URL must be its `downloadUrl`.
+# * `github:USER/REPO@REF`: see `bpm::bundleCheckGithub`.
+# * Another URL: the header must have the same one.
+# * A folder or a local archive: the header must have no URL.
 #
-# * A version range must include the recorded version. A package without a
-#   version in its own `bpm.ini` is not checked, as in `bpm install`.
-# * A URL must be the recorded URL.
-# * For `github:USER/REPO@REF` the recorded URL must be of that repository.
-#   When REF is a range, it must include the version of the tag in the URL.
-#
-# Returns true (0) when everything matches. Returns 1 after writing an error
-# message for each dependency that does not.
-# The header* arrays are the caller's.
-# shellcheck disable=SC2154
-bpm::bundleCheckRanges() {
-    local githubRef githubRepo githubUser rangeDep rangeDeps rangeIndex rangeIniPrefix rangeResult rangeSpec rangeUrl rangeVersion
+# Returns true (0) when it is allowed, 1 with an error message otherwise.
+bpm::bundleCheckSource() {
+    # github* are set by bpm::parseGithubSpec for bpm::bundleCheckGithub.
+    # shellcheck disable=SC2034
+    local githubRef githubRepo githubUser sourceData sourcePrefix sourceSpec sourceUrl sourceVersions
 
-    bpm::bundleDependencies rangeDeps "$2" || return 1
-    ini::prefix rangeIniPrefix
-    ini::parse "$rangeIniPrefix" "$(cat "$2")"
-    rangeResult=0
+    bpm::publicUrl sourceSpec "$4"
+    sourceSpec=${sourceSpec//[![:print:]]/?}
 
-    for rangeDep in ${rangeDeps[@]+"${rangeDeps[@]}"}; do
-        rangeIndex=0
+    # The same order as in bpm::downloadPackage.
+    if ! bpm::isVersionRange "$4" && [[ -e "$4" || ( "$4" != github:* && "$4" != *://* ) ]]; then
+        if [[ -n "$5" ]]; then
+            log::error "$2 asks for $3 from $sourceSpec, but $1 has it from $5. Bundle it again without --check."
 
-        while [[ "$rangeIndex" -lt "${#headerNames[@]}" && "${headerNames[rangeIndex]}" != "$rangeDep" ]]; do
-            rangeIndex=$((rangeIndex + 1))
-        done
-
-        if [[ "$rangeIndex" -eq "${#headerNames[@]}" ]]; then
-            log::error "$rangeDep is in [dependencies] in bpm.ini, but not in the header of $1. Bundle it again without --check."
-            rangeResult=1
-            continue
+            return 1
         fi
 
-        ini::get rangeSpec "$rangeIniPrefix" dependencies "$rangeDep"
-        rangeUrl=${headerUrls[rangeIndex]}
-        rangeVersion=${headerVersions[rangeIndex]}
+        return 0
+    fi
 
-        if bpm::parseGithubSpec "$rangeSpec" && [[ -n "$rangeUrl" ]]; then
-            rangeSpec=$githubRef
-            string::toLower githubRepo "/$githubUser/$githubRepo/archive/"
-            string::toLower githubUser "$rangeUrl"
+    if [[ -z "$5" ]]; then
+        log::error "$1 has no URL for $3, so it can not be checked. Remove bpm-modules, run 'bpm install' and bundle it again."
 
-            if [[ "$githubUser" != *"$githubRepo"* ]]; then
-                log::error "bpm.ini asks for $rangeDep from another GitHub repository than $1 has: $rangeUrl. Bundle it again without --check."
-                rangeResult=1
-                continue
-            fi
+        return 1
+    fi
 
-            # The tag was picked by its own version.
-            githubRef=${rangeUrl##*/refs/tags/}
-            githubRef=${githubRef%.tar.gz}
+    if [[ "$4" == github:* ]]; then
+        if ! bpm::parseGithubSpec "$4" || ! bpm::bundleCheckGithub "$5"; then
+            log::error "$2 asks for $3 from $sourceSpec, which is not what $1 has: $5. Bundle it again with --update instead of --check."
 
-            if bpm::isVersion "$githubRef"; then
-                rangeVersion=$githubRef
-            fi
-        elif [[ "$rangeSpec" == *://* ]]; then
-            bpm::publicUrl rangeSpec "$rangeSpec"
-
-            if [[ "$rangeSpec" != "$rangeUrl" ]]; then
-                log::error "bpm.ini asks for $rangeDep from another URL than $1 has: ${rangeSpec//[![:print:]]/?}. Bundle it again without --check."
-                rangeResult=1
-            fi
-
-            continue
+            return 1
         fi
 
-        if [[ -n "$rangeSpec" && "$rangeSpec" != "*" && -n "$rangeVersion" ]] && bpm::isVersionRange "$rangeSpec" && ! semver::satisfies "$rangeVersion" "$rangeSpec" 2> /dev/null; then
-            log::error "$1 has $rangeDep $rangeVersion, which is not in the range $rangeSpec in bpm.ini. Bundle it again with --update instead of --check."
-            rangeResult=1
-        fi
-    done
+        return 0
+    fi
 
-    return "$rangeResult"
+    if [[ "$4" == *://* ]]; then
+        if [[ "$sourceSpec" != "$5" ]]; then
+            log::error "$2 asks for $3 from $sourceSpec, but $1 has it from $5. Bundle it again with --update instead of --check."
+
+            return 1
+        fi
+
+        return 0
+    fi
+
+    if [[ -n "$6" && -n "$4" && "$4" != "*" ]] && ! semver::satisfies "$6" "$4" 2> /dev/null; then
+        log::error "$1 has $3 $6, which is not in the range $4 in $2. Bundle it again with --update instead of --check."
+
+        return 1
+    fi
+
+    sourceUrl="${BPM_REGISTRY_URL:-https://raw.githubusercontent.com/bpm-rocks/registry/master}/packages/$3.ini"
+    sourceData=$(bpm::getUrl "$sourceUrl" || :)
+
+    if [[ -z "$sourceData" ]]; then
+        bpm::publicUrl sourceUrl "$sourceUrl"
+        log::error "$3 is not in the registry, or the registry could not be reached, so its URL can not be checked: $sourceUrl"
+
+        return 1
+    fi
+
+    ini::prefix sourcePrefix
+    ini::parse "$sourcePrefix" "$sourceData"
+    ini::get sourceVersions "$sourcePrefix" versions
+    sourceUrl=""
+
+    if [[ "${#sourceVersions[@]}" -eq 0 ]]; then
+        ini::get sourceUrl "$sourcePrefix" "$3" downloadUrl
+    elif [[ -n "$6" ]]; then
+        ini::get sourceUrl "$sourcePrefix" versions "$6"
+    fi
+
+    if [[ -z "$sourceUrl" ]]; then
+        log::error "$1 has $3 ${6:-(no version)}, which is not a version in the registry."
+
+        return 1
+    fi
+
+    bpm::publicUrl sourceUrl "$sourceUrl"
+
+    if [[ "$sourceUrl" != "$5" ]]; then
+        log::error "$1 has $3 ${6:-(no version)} from $5, but the registry has it at ${sourceUrl//[![:print:]]/?}. The header was changed, or the registry was."
+
+        return 1
+    fi
 }
 
 
@@ -4003,6 +4085,54 @@ bpm::bundleDirname() {
     fi
 
     local "$1" && assign::value "$1" "$dirResult"
+}
+
+
+# Downloads one archive for `bpm bundle --check` and expands it, only when its
+# SHA-256 is the one in the bundle's header.
+#
+# $1 - Folder for the package. It must not exist.
+# $2 - Name and version, for error messages.
+# $3 - URL.
+# $4 - SHA-256.
+#
+# Returns true (0) on success, 1 with an error message on any failure.
+bpm::bundleFetch() {
+    local fetchPublic fetchSha
+
+    bpm::publicUrl fetchPublic "$3"
+    log::debug "Downloading: $fetchPublic"
+    mkdir "$1" || return 1
+
+    # Only read regular files, not devices or pipes.
+    if [[ "$3" == file://* && ! -f "${3#file://}" ]] || ! bpm::getUrl "$3" > "$1/.bpm-archive"; then
+        log::error "Unable to download $2 from $fetchPublic, so the bundle can not be checked."
+
+        return 1
+    fi
+
+    if ! fetchSha=$(bpm::sha256 "$1/.bpm-archive"); then
+        log::error "Unable to compute the SHA-256 of $2. Install sha256sum, shasum or openssl."
+
+        return 1
+    fi
+
+    if [[ "$fetchSha" != "$4" ]]; then
+        log::error "Checksum mismatch for $2 from $fetchPublic"
+        log::error "The bundle's header has sha256 $4, but the archive has $fetchSha. The archive or the header was changed."
+
+        return 1
+    fi
+
+    if ! bpm::expandArchive "$1" ".bpm-archive"; then
+        log::error "Unable to expand the archive of $2 from $fetchPublic"
+
+        return 1
+    fi
+
+    rm "${1:?}/.bpm-archive" || return 1
+    bpm::fixPackageNesting "$1" || return 1
+    bpm::writeSourceRecord "$1" "" "$3" "$fetchSha"
 }
 
 
@@ -4663,7 +4793,7 @@ bpm::bundlePackageDir() {
 # The arrays are the caller's.
 # shellcheck disable=SC2034
 bpm::bundleReadHeader() {
-    local alnum=ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789 readLine readName readNum readPart readPublic readUrl readVersion
+    local alnum=ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789 readLine readName readNum readPart readPath readPublic readUrl readVersion
 
     headerNames=()
     headerVersions=()
@@ -4749,6 +4879,15 @@ bpm::bundleReadHeader() {
 
                     if [[ "$readUrl" != https://["$alnum"]* && "$readUrl" != file:///* ]]; then
                         log::error "$1:$readNum: the URL of $readName must start with https://. Install it from an https:// URL and bundle again."
+
+                        return 1
+                    fi
+
+                    # "." and ".." folders, also written as "%2e".
+                    readPath=${readUrl//%2[eE]/.}/
+
+                    if [[ "$readPath" == */./* || "$readPath" == */../* ]]; then
+                        log::error "$1:$readNum: the URL of $readName has a \"..\" or \".\" in its path."
 
                         return 1
                     fi
@@ -4847,77 +4986,78 @@ bpm::bundleResolve() {
 
 # Puts the packages that a bundle was made with into a new modules folder,
 # for `bpm bundle --check`: exactly the archives in the bundle's header,
-# whatever is installed or in the registry now.
+# whatever is installed or was released since.
 #
-# $1 - The new modules folder. It must exist and be empty.
+# $1 - The new modules folder. It must exist.
 # $2 - The project's modules folder.
+# $3 - The `bpm.ini` file with the dependencies: the project's, then the
+#      function calls itself for each package's.
+# $4 - Name of the package that $3 is from. Empty for the project.
 #
-# Uses the arrays from `bpm::bundleReadHeader`.
+# Uses the arrays from `bpm::bundleReadHeader`, and `bundleCheckFile` and
+# `bundleOwnName` from `bpm::bundle`.
 #
-# An archive is only expanded when its SHA-256 is the one in the header. A
-# package that was not installed from a URL (a folder, a local archive, or
-# installed before bpm 1.2.0) can not be downloaded. The installed one is
-# used instead, with a link.
+# Visits the packages in the order that `bpm install` does. Each archive is
+# checked with `bpm::bundleCheckSource` before it is downloaded, against the
+# `bpm.ini` that needs it first, because that is the one that decides what
+# gets installed. The project's own `[dependencies]` are always checked. When
+# another package needs a different version, `bpm install` only warns, so
+# that is not an error here.
+#
+# For packages from a folder or a local archive the installed one is used,
+# with a link.
 #
 # Returns true (0) on success, 1 with an error message on any failure.
 # The header* arrays are the caller's.
 # shellcheck disable=SC2154
 bpm::bundleRestore() {
-    local restoreDir restoreIndex restoreName restorePublic restoreSha restoreUrl
+    local restoreDep restoreDeps restoreIndex restoreIniPrefix restoreSpec restoreUrl restoreVersion
 
-    restoreIndex=0
+    bpm::bundleDependencies restoreDeps "$3" || return 1
+    [[ "${#restoreDeps[@]}" -gt 0 ]] || return 0
+    ini::prefix restoreIniPrefix
+    ini::parse "$restoreIniPrefix" "$(cat "$3")"
 
-    while [[ "$restoreIndex" -lt "${#headerNames[@]}" ]]; do
-        restoreName=${headerNames[restoreIndex]}
-        restoreUrl=${headerUrls[restoreIndex]}
-        restoreDir="${1:?}/${restoreName:?}"
-
-        if [[ -z "$restoreUrl" ]]; then
-            if [[ ! -d "$2/$restoreName" ]]; then
-                log::error "$restoreName was not bundled from a URL, so --check needs the installed package, but it is not in $2. Run 'bpm install' first."
-
-                return 1
-            fi
-
-            log::debug "Using the installed $restoreName"
-            ln -s "$2/$restoreName" "$restoreDir" || return 1
-        else
-            bpm::publicUrl restorePublic "$restoreUrl"
-            log::debug "Downloading: $restorePublic"
-            mkdir "$restoreDir" || return 1
-
-            # Only read regular files, not devices or pipes.
-            if [[ "$restoreUrl" == file://* && ! -f "${restoreUrl#file://}" ]] || ! bpm::getUrl "$restoreUrl" > "$restoreDir/.bpm-archive"; then
-                log::error "Unable to download $restoreName ${headerVersions[restoreIndex]} from $restorePublic, so the bundle can not be checked."
-
-                return 1
-            fi
-
-            if ! restoreSha=$(bpm::sha256 "$restoreDir/.bpm-archive"); then
-                log::error "Unable to compute the SHA-256 of $restoreName. Install sha256sum, shasum or openssl."
-
-                return 1
-            fi
-
-            if [[ "$restoreSha" != "${headerShas[restoreIndex]}" ]]; then
-                log::error "Checksum mismatch for $restoreName ${headerVersions[restoreIndex]} from $restorePublic"
-                log::error "The bundle's header has sha256 ${headerShas[restoreIndex]}, but the archive has $restoreSha. The archive or the header was changed."
-
-                return 1
-            fi
-
-            if ! bpm::expandArchive "$restoreDir" ".bpm-archive"; then
-                log::error "Unable to expand the archive of $restoreName from $restorePublic"
-
-                return 1
-            fi
-
-            rm "${restoreDir:?}/.bpm-archive" || return 1
-            bpm::fixPackageNesting "$restoreDir" || return 1
-            bpm::writeSourceRecord "$restoreDir" "" "$restoreUrl" "$restoreSha" || return 1
+    for restoreDep in "${restoreDeps[@]}"; do
+        # The project itself is never downloaded. Packages that were visited
+        # are in the folder.
+        if [[ "$restoreDep" == "${bundleOwnName-}" ]] || [[ -n "$4" && -e "$1/$restoreDep" ]]; then
+            continue
         fi
 
-        restoreIndex=$((restoreIndex + 1))
+        restoreIndex=0
+
+        while [[ "$restoreIndex" -lt "${#headerNames[@]}" && "${headerNames[restoreIndex]}" != "$restoreDep" ]]; do
+            restoreIndex=$((restoreIndex + 1))
+        done
+
+        if [[ "$restoreIndex" -eq "${#headerNames[@]}" ]]; then
+            log::error "$restoreDep (needed by ${4:-bpm.ini}) is not in the header of $bundleCheckFile. Bundle it again without --check."
+
+            return 1
+        fi
+
+        ini::get restoreSpec "$restoreIniPrefix" dependencies "$restoreDep"
+        restoreUrl=${headerUrls[restoreIndex]}
+        restoreVersion=${headerVersions[restoreIndex]}
+        bpm::bundleCheckSource "$bundleCheckFile" "${4:-bpm.ini}" "$restoreDep" "$restoreSpec" "$restoreUrl" "$restoreVersion" || return 1
+
+        if [[ -e "$1/$restoreDep" ]]; then
+            continue
+        fi
+
+        if [[ -n "$restoreUrl" ]]; then
+            bpm::bundleFetch "$1/$restoreDep" "$restoreDep $restoreVersion" "$restoreUrl" "${headerShas[restoreIndex]}" || return 1
+        elif [[ -d "$2/$restoreDep" ]]; then
+            log::debug "Using the installed $restoreDep"
+            ln -s "$2/$restoreDep" "$1/$restoreDep" || return 1
+        else
+            log::error "$restoreDep was not bundled from a URL, so --check needs the installed package, but it is not in $2. Run 'bpm install' first."
+
+            return 1
+        fi
+
+        bpm::bundleRestore "$1" "$2" "$1/$restoreDep/bpm.ini" "$restoreDep" || return 1
     done
 }
 
@@ -5092,9 +5232,6 @@ bpm::bundleUpdate() {
 # $2 - Package name. See `bpm::bundlePackageDir` for its folder.
 # $3 - What needs the package, for error messages.
 #
-# `bpm::bundle` sets `bundleCheckFile` to the bundle for `--check`, where the
-# packages are the ones in its header instead of the installed ones.
-#
 # Returns true (0) on success. Returns 1 when the package is not installed,
 # when there is a cycle, or when a dependency name is invalid.
 bpm::bundleVisit() {
@@ -5131,12 +5268,6 @@ bpm::bundleVisit() {
         # shellcheck disable=SC2154
         if [[ "$resolveMissingOk" == missing-ok ]]; then
             return 0
-        fi
-
-        if [[ -n "${bundleCheckFile-}" ]]; then
-            log::error "$2 (needed by $3) is not in the header of $bundleCheckFile. Bundle it again without --check."
-
-            return 1
         fi
 
         log::error "Dependency $2 (needed by $3) is not installed in $1"
@@ -5847,11 +5978,14 @@ Options:
                 writable; it is not made.
     --check     Do not write anything. Make the bundle with the packages in
                 the header of FILE from -o, and compare it with FILE. The
-                archives are downloaded and their SHA-256 is verified;
+                archives are downloaded and their SHA-256 is verified, and
+                their URLs must be the registry's for those versions, or
+                what bpm.ini asks for;
                 'bpm install' is not needed, except for packages that came
                 from a local folder or archive. Exits with 1 when FILE is
-                missing or different, an archive changed or can not be
-                downloaded, or a version is not in the range in bpm.ini.
+                missing or different, an archive changed, is from somewhere
+                else or can not be downloaded, or a version is not in the
+                range in bpm.ini.
                 New releases do not matter. Use this in CI.
     --outdated  Do not write anything. List the packages in FILE from -o
                 that --update would change, one per line on stdout, and

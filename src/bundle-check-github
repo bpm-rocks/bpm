@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+# Checks that a URL is one that `bpm::downloadPackageFromGithub` makes for a
+# repository and REF, for `bpm bundle --check`.
+#
+# $1 - The URL from the bundle's header.
+#
+# Uses `githubUser`, `githubRepo` and `githubRef` from `bpm::parseGithubSpec`.
+#
+# The URL must start with `https://github.com` (or `$BPM_GITHUB_URL`) and
+# `/USER/REPO/archive/`, in any capitalization. What follows depends on REF:
+#
+# * None, `*` or a range: `refs/tags/VERSION.tar.gz` with a version in it.
+# * A tag: `refs/tags/REF.tar.gz`. This goes before a range, as in install.
+# * A commit: `COMMIT.tar.gz` with the full hash, starting with REF, or with
+#   REF exactly as written, which is what `bpm install` downloads.
+# * None or a branch: `COMMIT.tar.gz` with a full hash. Which commit can not be
+#   checked: the branch moves. GitHub also serves commits of forks this way,
+#   so name a tag, a range or a commit to be safe.
+#
+# Returns true (0) when the URL is allowed, 1 otherwise.
+# The github* variables are the caller's.
+# shellcheck disable=SC2154
+bpm::bundleCheckGithub() {
+    local hubPrefix hubRef hubRest hubStart
+
+    hubRef=$githubRef
+    [[ "$hubRef" != "*" ]] || hubRef=""
+    bpm::publicUrl hubPrefix "${BPM_GITHUB_URL:-https://github.com}"
+    hubPrefix="$hubPrefix/$githubUser/$githubRepo/archive/"
+    hubRest=${1:${#hubPrefix}}
+    string::toLower hubStart "${1:0:${#hubPrefix}}"
+    string::toLower hubPrefix "$hubPrefix"
+    [[ "$hubStart" == "$hubPrefix" && "$hubRest" == *.tar.gz ]] || return 1
+    hubRest=${hubRest%.tar.gz}
+
+    if [[ "$hubRest" == refs/tags/* ]]; then
+        hubRest=${hubRest#refs/tags/}
+        [[ -z "$hubRef" || "$hubRest" != "$hubRef" ]] || return 0
+        bpm::isVersion "$hubRest" && bpm::isVersionRange "$hubRef" && semver::satisfies "$hubRest" "${hubRef:-*}" 2> /dev/null
+
+        return "$?"
+    fi
+
+    if [[ -n "$hubRef" ]] && bpm::isVersionRange "$hubRef"; then
+        return 1
+    fi
+
+    if [[ "$hubRef" =~ ^[0123456789abcdefABCDEF]{7,40}$ ]]; then
+        [[ "$hubRest" != "$hubRef" ]] || return 0
+        string::toLower hubRef "$hubRef"
+        [[ "$hubRest" == "$hubRef"* ]] || return 1
+    fi
+
+    [[ "$hubRest" =~ ^[0123456789abcdef]{40,64}$ ]]
+}

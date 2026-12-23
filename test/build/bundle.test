@@ -26,6 +26,8 @@ unittest::setup() {
 
         # --check downloads the archives in the header. Use local ones.
         tar czf "$TEST_TMP/$lib.tar.gz" -C "$PROJECT/bpm-modules" "$lib"
+        mkdir -p "$TEST_TMP/registry/packages"
+        printf '[versions]\n%s=file://%s\n' "$(sed -n 's/^version=//p' "$PROJECT/bpm-modules/$lib/bpm.ini")" "$TEST_TMP/$lib.tar.gz" > "$TEST_TMP/registry/packages/$lib.ini"
         printf 'url=file://%s\nsha256=%s\n' "$TEST_TMP/$lib.tar.gz" "$(checksum "$TEST_TMP/$lib.tar.gz")" > "$PROJECT/bpm-modules/$lib/.bpm-source"
     done
 
@@ -73,7 +75,7 @@ unittest::teardown() {
 
 # Runs the built bpm in a clean environment.
 runBuiltBpm() {
-    env -i HOME="$TEST_TMP/home" PATH=/usr/bin:/bin "$BASH" "$BUILT_BPM" "$@"
+    env -i BPM_REGISTRY_URL="file://$TEST_TMP/registry" HOME="$TEST_TMP/home" PATH=/usr/bin:/bin "$BASH" "$BUILT_BPM" "$@"
 }
 
 # Runs the bundle with the given PATH. Uses $BASH because the PATH may not

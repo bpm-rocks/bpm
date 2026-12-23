@@ -1,0 +1,107 @@
+#!/usr/bin/env bash
+# Checks that an archive in a bundle's header is one that `bpm install` would
+# use for a dependency, for `bpm bundle --check`. Without this, somebody who
+# can change the header could point it at any archive.
+#
+# $1 - The bundle, for error messages.
+# $2 - What needs the package, for error messages.
+# $3 - Package name.
+# $4 - Version specifier from the `bpm.ini` that needs the package.
+# $5 - The URL in the header. Empty when there is none.
+# $6 - The version in the header. Empty when there is none.
+#
+# * Version range: the version must be in the range, and the URL must be the
+#   registry's URL for that version. The registry is only asked about this
+#   version, so newer releases do not matter. For a package without versions
+#   in the registry, the URL must be its `downloadUrl`.
+# * `github:USER/REPO@REF`: see `bpm::bundleCheckGithub`.
+# * Another URL: the header must have the same one.
+# * A folder or a local archive: the header must have no URL.
+#
+# Returns true (0) when it is allowed, 1 with an error message otherwise.
+bpm::bundleCheckSource() {
+    # github* are set by bpm::parseGithubSpec for bpm::bundleCheckGithub.
+    # shellcheck disable=SC2034
+    local githubRef githubRepo githubUser sourceData sourcePrefix sourceSpec sourceUrl sourceVersions
+
+    bpm::publicUrl sourceSpec "$4"
+    sourceSpec=${sourceSpec//[![:print:]]/?}
+
+    # The same order as in bpm::downloadPackage.
+    if ! bpm::isVersionRange "$4" && [[ -e "$4" || ( "$4" != github:* && "$4" != *://* ) ]]; then
+        if [[ -n "$5" ]]; then
+            log::error "$2 asks for $3 from $sourceSpec, but $1 has it from $5. Bundle it again without --check."
+
+            return 1
+        fi
+
+        return 0
+    fi
+
+    if [[ -z "$5" ]]; then
+        log::error "$1 has no URL for $3, so it can not be checked. Remove bpm-modules, run 'bpm install' and bundle it again."
+
+        return 1
+    fi
+
+    if [[ "$4" == github:* ]]; then
+        if ! bpm::parseGithubSpec "$4" || ! bpm::bundleCheckGithub "$5"; then
+            log::error "$2 asks for $3 from $sourceSpec, which is not what $1 has: $5. Bundle it again with --update instead of --check."
+
+            return 1
+        fi
+
+        return 0
+    fi
+
+    if [[ "$4" == *://* ]]; then
+        if [[ "$sourceSpec" != "$5" ]]; then
+            log::error "$2 asks for $3 from $sourceSpec, but $1 has it from $5. Bundle it again with --update instead of --check."
+
+            return 1
+        fi
+
+        return 0
+    fi
+
+    if [[ -n "$6" && -n "$4" && "$4" != "*" ]] && ! semver::satisfies "$6" "$4" 2> /dev/null; then
+        log::error "$1 has $3 $6, which is not in the range $4 in $2. Bundle it again with --update instead of --check."
+
+        return 1
+    fi
+
+    sourceUrl="${BPM_REGISTRY_URL:-https://raw.githubusercontent.com/bpm-rocks/registry/master}/packages/$3.ini"
+    sourceData=$(bpm::getUrl "$sourceUrl" || :)
+
+    if [[ -z "$sourceData" ]]; then
+        bpm::publicUrl sourceUrl "$sourceUrl"
+        log::error "$3 is not in the registry, or the registry could not be reached, so its URL can not be checked: $sourceUrl"
+
+        return 1
+    fi
+
+    ini::prefix sourcePrefix
+    ini::parse "$sourcePrefix" "$sourceData"
+    ini::get sourceVersions "$sourcePrefix" versions
+    sourceUrl=""
+
+    if [[ "${#sourceVersions[@]}" -eq 0 ]]; then
+        ini::get sourceUrl "$sourcePrefix" "$3" downloadUrl
+    elif [[ -n "$6" ]]; then
+        ini::get sourceUrl "$sourcePrefix" versions "$6"
+    fi
+
+    if [[ -z "$sourceUrl" ]]; then
+        log::error "$1 has $3 ${6:-(no version)}, which is not a version in the registry."
+
+        return 1
+    fi
+
+    bpm::publicUrl sourceUrl "$sourceUrl"
+
+    if [[ "$sourceUrl" != "$5" ]]; then
+        log::error "$1 has $3 ${6:-(no version)} from $5, but the registry has it at ${sourceUrl//[![:print:]]/?}. The header was changed, or the registry was."
+
+        return 1
+    fi
+}

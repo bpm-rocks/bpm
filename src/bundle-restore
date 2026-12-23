@@ -1,76 +1,77 @@
 #!/usr/bin/env bash
 # Puts the packages that a bundle was made with into a new modules folder,
 # for `bpm bundle --check`: exactly the archives in the bundle's header,
-# whatever is installed or in the registry now.
+# whatever is installed or was released since.
 #
-# $1 - The new modules folder. It must exist and be empty.
+# $1 - The new modules folder. It must exist.
 # $2 - The project's modules folder.
+# $3 - The `bpm.ini` file with the dependencies: the project's, then the
+#      function calls itself for each package's.
+# $4 - Name of the package that $3 is from. Empty for the project.
 #
-# Uses the arrays from `bpm::bundleReadHeader`.
+# Uses the arrays from `bpm::bundleReadHeader`, and `bundleCheckFile` and
+# `bundleOwnName` from `bpm::bundle`.
 #
-# An archive is only expanded when its SHA-256 is the one in the header. A
-# package that was not installed from a URL (a folder, a local archive, or
-# installed before bpm 1.2.0) can not be downloaded. The installed one is
-# used instead, with a link.
+# Visits the packages in the order that `bpm install` does. Each archive is
+# checked with `bpm::bundleCheckSource` before it is downloaded, against the
+# `bpm.ini` that needs it first, because that is the one that decides what
+# gets installed. The project's own `[dependencies]` are always checked. When
+# another package needs a different version, `bpm install` only warns, so
+# that is not an error here.
+#
+# For packages from a folder or a local archive the installed one is used,
+# with a link.
 #
 # Returns true (0) on success, 1 with an error message on any failure.
 # The header* arrays are the caller's.
 # shellcheck disable=SC2154
 bpm::bundleRestore() {
-    local restoreDir restoreIndex restoreName restorePublic restoreSha restoreUrl
+    local restoreDep restoreDeps restoreIndex restoreIniPrefix restoreSpec restoreUrl restoreVersion
 
-    restoreIndex=0
+    bpm::bundleDependencies restoreDeps "$3" || return 1
+    [[ "${#restoreDeps[@]}" -gt 0 ]] || return 0
+    ini::prefix restoreIniPrefix
+    ini::parse "$restoreIniPrefix" "$(cat "$3")"
 
-    while [[ "$restoreIndex" -lt "${#headerNames[@]}" ]]; do
-        restoreName=${headerNames[restoreIndex]}
-        restoreUrl=${headerUrls[restoreIndex]}
-        restoreDir="${1:?}/${restoreName:?}"
-
-        if [[ -z "$restoreUrl" ]]; then
-            if [[ ! -d "$2/$restoreName" ]]; then
-                log::error "$restoreName was not bundled from a URL, so --check needs the installed package, but it is not in $2. Run 'bpm install' first."
-
-                return 1
-            fi
-
-            log::debug "Using the installed $restoreName"
-            ln -s "$2/$restoreName" "$restoreDir" || return 1
-        else
-            bpm::publicUrl restorePublic "$restoreUrl"
-            log::debug "Downloading: $restorePublic"
-            mkdir "$restoreDir" || return 1
-
-            # Only read regular files, not devices or pipes.
-            if [[ "$restoreUrl" == file://* && ! -f "${restoreUrl#file://}" ]] || ! bpm::getUrl "$restoreUrl" > "$restoreDir/.bpm-archive"; then
-                log::error "Unable to download $restoreName ${headerVersions[restoreIndex]} from $restorePublic, so the bundle can not be checked."
-
-                return 1
-            fi
-
-            if ! restoreSha=$(bpm::sha256 "$restoreDir/.bpm-archive"); then
-                log::error "Unable to compute the SHA-256 of $restoreName. Install sha256sum, shasum or openssl."
-
-                return 1
-            fi
-
-            if [[ "$restoreSha" != "${headerShas[restoreIndex]}" ]]; then
-                log::error "Checksum mismatch for $restoreName ${headerVersions[restoreIndex]} from $restorePublic"
-                log::error "The bundle's header has sha256 ${headerShas[restoreIndex]}, but the archive has $restoreSha. The archive or the header was changed."
-
-                return 1
-            fi
-
-            if ! bpm::expandArchive "$restoreDir" ".bpm-archive"; then
-                log::error "Unable to expand the archive of $restoreName from $restorePublic"
-
-                return 1
-            fi
-
-            rm "${restoreDir:?}/.bpm-archive" || return 1
-            bpm::fixPackageNesting "$restoreDir" || return 1
-            bpm::writeSourceRecord "$restoreDir" "" "$restoreUrl" "$restoreSha" || return 1
+    for restoreDep in "${restoreDeps[@]}"; do
+        # The project itself is never downloaded. Packages that were visited
+        # are in the folder.
+        if [[ "$restoreDep" == "${bundleOwnName-}" ]] || [[ -n "$4" && -e "$1/$restoreDep" ]]; then
+            continue
         fi
 
-        restoreIndex=$((restoreIndex + 1))
+        restoreIndex=0
+
+        while [[ "$restoreIndex" -lt "${#headerNames[@]}" && "${headerNames[restoreIndex]}" != "$restoreDep" ]]; do
+            restoreIndex=$((restoreIndex + 1))
+        done
+
+        if [[ "$restoreIndex" -eq "${#headerNames[@]}" ]]; then
+            log::error "$restoreDep (needed by ${4:-bpm.ini}) is not in the header of $bundleCheckFile. Bundle it again without --check."
+
+            return 1
+        fi
+
+        ini::get restoreSpec "$restoreIniPrefix" dependencies "$restoreDep"
+        restoreUrl=${headerUrls[restoreIndex]}
+        restoreVersion=${headerVersions[restoreIndex]}
+        bpm::bundleCheckSource "$bundleCheckFile" "${4:-bpm.ini}" "$restoreDep" "$restoreSpec" "$restoreUrl" "$restoreVersion" || return 1
+
+        if [[ -e "$1/$restoreDep" ]]; then
+            continue
+        fi
+
+        if [[ -n "$restoreUrl" ]]; then
+            bpm::bundleFetch "$1/$restoreDep" "$restoreDep $restoreVersion" "$restoreUrl" "${headerShas[restoreIndex]}" || return 1
+        elif [[ -d "$2/$restoreDep" ]]; then
+            log::debug "Using the installed $restoreDep"
+            ln -s "$2/$restoreDep" "$1/$restoreDep" || return 1
+        else
+            log::error "$restoreDep was not bundled from a URL, so --check needs the installed package, but it is not in $2. Run 'bpm install' first."
+
+            return 1
+        fi
+
+        bpm::bundleRestore "$1" "$2" "$1/$restoreDep/bpm.ini" "$restoreDep" || return 1
     done
 }

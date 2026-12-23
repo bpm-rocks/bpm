@@ -491,7 +491,7 @@ unittest::case::command-refused-library-keeps-output-file() {
 
 # Makes a project with one library, a, and a script that uses it.
 makeProject() {
-    bpmTest::write bpm.ini $'[dependencies]\na=*'
+    bpmTest::write bpm.ini $'[dependencies]\na=./a-source'
     makeModule a
     mkdir -p "sub dir"
     bpmTest::write "sub dir/script" $'#!/usr/bin/env bash\n. bpm\nbpm::include a\necho "loaded: $LOADED"'
@@ -699,9 +699,9 @@ version=1.2.3
 ${1-include=libown}
 
 [dependencies]
-a=*"
+a=./a-source"
     bpmTest::write libown $'own::hi() {\n    echo "own says hi"\n}\nLOADED="${LOADED-}own(project) "'
-    makeModule a "b=*"
+    makeModule a "b=./b-source"
     makeModule b
     bpmTest::write bin/tool $'#!/usr/bin/env bash\n. bpm\necho "before: ${LOADED-}"\nbpm::include own\necho "loaded: $LOADED"\nown::hi'
 }
@@ -770,7 +770,7 @@ unittest::case::own-library-script-in-bpm-modules() {
     # A script in bpm-modules belongs to an installed package, so "own" is
     # the installed package. Here the project depends on it.
     makeOwnProject
-    sed -i.bak 's/^a=\*$/a=*\nown=*/' bpm.ini
+    sed -i.bak 's/^a=.*$/&\nown=*/' bpm.ini
     makeModule own
     bpmTest::write bpm-modules/tools/tool $'. bpm\nbpm::include own\necho "loaded: $LOADED"'
     output=$(bpm bundle bpm-modules/tools/tool) || return 1
@@ -809,7 +809,7 @@ unittest::case::own-library-cycle() {
 
     # The project can not depend on a package with its own name.
     makeOwnProject
-    sed -i.bak 's/^a=\*$/own=*/' bpm.ini
+    sed -i.bak 's/^a=.*$/own=*/' bpm.ini
     makeModule own
     output=$(bpm bundle bin/tool 2>&1) && return 1
     [[ "$output" == *"Dependency cycle: own -> own"* ]]

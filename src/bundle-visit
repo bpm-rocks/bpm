@@ -7,9 +7,6 @@
 # $2 - Package name. See `bpm::bundlePackageDir` for its folder.
 # $3 - What needs the package, for error messages.
 #
-# `bpm::bundle` sets `bundleCheckFile` to the bundle for `--check`, where the
-# packages are the ones in its header instead of the installed ones.
-#
 # Returns true (0) on success. Returns 1 when the package is not installed,
 # when there is a cycle, or when a dependency name is invalid.
 bpm::bundleVisit() {
@@ -46,12 +43,6 @@ bpm::bundleVisit() {
         # shellcheck disable=SC2154
         if [[ "$resolveMissingOk" == missing-ok ]]; then
             return 0
-        fi
-
-        if [[ -n "${bundleCheckFile-}" ]]; then
-            log::error "$2 (needed by $3) is not in the header of $bundleCheckFile. Bundle it again without --check."
-
-            return 1
         fi
 
         log::error "Dependency $2 (needed by $3) is not installed in $1"

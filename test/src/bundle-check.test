@@ -83,11 +83,10 @@ edit() {
     sed "$1" out > out.new && mv out.new out
 }
 
-unittest::case::check-without-install-or-registry() {
-    # Newer releases do not matter, and the registry is not read.
+unittest::case::check-without-install-and-with-newer-releases() {
+    # Newer releases do not matter.
     makeRelease a 1.1.0 'b=^1.0.0'
     makeRelease b 1.1.0
-    mv "$TEST_TMP/registry/packages" "$TEST_TMP/no-registry"
     bpm bundle --check -o out script || return 1
     [[ ! -e bpm-modules ]]
 }
@@ -110,11 +109,14 @@ unittest::case::check-checksum-mismatch() {
 
     # It was not expanded.
     bpm::expandArchive() {
-        echo "EXPANDED" > "$TEST_TMP/expanded"
+        echo "$1" >> "$TEST_TMP/expanded"
+        mv "$1/$2" "$1/archive"
+        : > "$1/$2"
+        tar xzf "$1/archive" -C "$1" --strip-components 1
     }
 
     bpm bundle --check -o out script 2> /dev/null && return 1
-    [[ ! -e "$TEST_TMP/expanded" ]]
+    [[ "$(cat "$TEST_TMP/expanded")" == */a ]]
 }
 
 unittest::case::check-download-failure() {
@@ -133,6 +135,10 @@ unittest::case::check-content-differs() {
 
 unittest::case::check-edited-version-in-header() {
     edit 's/^#   b 1\.0\.0$/#   b 1.0.1/'
+    checkFails "out has b 1.0.1, which is not a version in the registry" || return 1
+
+    # Also when the registry has the same archive for it.
+    echo "1.0.1=file://$TEST_TMP/registry/b-1.0.0.tar.gz" >> "$TEST_TMP/registry/packages/b.ini"
     checkFails "out is out of date or was changed" "+#   b 1.0.0"
 }
 
@@ -143,7 +149,7 @@ unittest::case::check-range-not-satisfied() {
 
 unittest::case::check-dependency-not-in-header() {
     bpmTest::write bpm.ini $'[dependencies]\na=^1.0.0\nc=*'
-    checkFails "c is in [dependencies] in bpm.ini, but not in the header of out"
+    checkFails "c (needed by bpm.ini) is not in the header of out"
 }
 
 unittest::case::check-script-includes-missing-package() {
@@ -185,6 +191,9 @@ s,source: GOOD,source: --config://x,~the URL of b must start with https://
 s,source: GOOD,source: https://-x/b.tgz,~the URL of b must start with https://
 s,source: GOOD,source: https://example.invalid/[1-9].tgz,~characters that are not allowed
 s,source: GOOD,source: https://example.invalid/$(id).tgz,~characters that are not allowed
+s,source: GOOD,source: https://example.invalid/x/../b.tgz,~has a ".." or "."
+s,source: GOOD,source: https://example.invalid/x/%2E%2e/b.tgz,~has a ".." or "."
+s,source: GOOD,source: https://example.invalid/..,~has a ".." or "."
 s,sha256: .*,sha256: unknown,~the header has no sha256 of b
 s,sha256: .*,sha256: 1234,~invalid sha256 of b
 s,sha256: .,sha256: G,~invalid sha256 of b
@@ -210,12 +219,16 @@ unittest::case::check-uses-the-recorded-https-url() {
     edit "s,file://$TEST_TMP/registry/,https://example.invalid/dl/,"
 
     bpm::getUrl() {
-        echo "$1" >> "$TEST_TMP/urls"
-        cat "$TEST_TMP/registry/${1##*/}"
+        if [[ "$1" == */packages/* ]]; then
+            sed "s,file://$TEST_TMP/registry/,https://example.invalid/dl/," "${1#file://}"
+        else
+            echo "$1" >> "$TEST_TMP/urls"
+            cat "$TEST_TMP/registry/${1##*/}"
+        fi
     }
 
     bpm bundle --check -o out script || return 1
-    [[ "$(cat "$TEST_TMP/urls")" == $'https://example.invalid/dl/b-1.0.0.tar.gz\nhttps://example.invalid/dl/a-1.0.0.tar.gz' ]]
+    [[ "$(cat "$TEST_TMP/urls")" == $'https://example.invalid/dl/a-1.0.0.tar.gz\nhttps://example.invalid/dl/b-1.0.0.tar.gz' ]]
 }
 
 unittest::case::check-folder-dependency-uses-installed-copy() {
@@ -237,28 +250,147 @@ unittest::case::check-no-packages() {
     checkFails "the header is not as bpm bundle writes it"
 }
 
-unittest::case::check-ranges-of-urls-and-github() {
-    local headerNames headerUrls headerVersions
+unittest::case::check-other-sources() {
+    local github result sha spec url want
 
-    # bpm::bundleCheckRanges uses these.
-    # shellcheck disable=SC2034
-    headerNames=(a)
-    # shellcheck disable=SC2034
-    headerVersions=(1.0.0)
-    # shellcheck disable=SC2034
-    headerUrls=(https://github.com/fidian/a/archive/refs/tags/v1.5.0.tar.gz)
-    bpmTest::write bpm.ini $'[dependencies]\na=github:Fidian/a@^1.5.0'
-    bpm::bundleCheckRanges out bpm.ini || return 1
-    bpmTest::write bpm.ini $'[dependencies]\na=github:fidian/a@^2.0.0'
-    bpm::bundleCheckRanges out bpm.ini 2> /dev/null && return 1
-    bpmTest::write bpm.ini $'[dependencies]\na=github:other/a@^1.5.0'
-    bpm::bundleCheckRanges out bpm.ini 2> /dev/null && return 1
-    bpmTest::write bpm.ini $'[dependencies]\na=https://u:p@github.com/fidian/a/archive/refs/tags/v1.5.0.tar.gz?x=1'
-    bpm::bundleCheckRanges out bpm.ini || return 1
-    bpmTest::write bpm.ini $'[dependencies]\na=https://github.com/fidian/a/archive/refs/tags/v1.6.0.tar.gz'
-    bpm::bundleCheckRanges out bpm.ini 2> /dev/null && return 1
+    github=https://github.com/Fidian/a/archive
+    sha=0123456789abcdef0123456789abcdef01234567
+
+    while read -r want spec url; do
+        url=${url/GH/$github}
+        result=yes
+        bpm::bundleCheckSource out bpm.ini a "$spec" "${url/SHA/$sha}" 1.5.0 2> /dev/null || result=no
+
+        if [[ "$result" != "$want" ]]; then
+            echo "Expected $want: $spec $url"
+
+            return 1
+        fi
+    done <<'CASES'
+yes github:fidian/a@^1.5.0 GH/refs/tags/1.5.0.tar.gz
+yes github:FIDIAN/A@^1.5.0 GH/refs/tags/v1.6.0.tar.gz
+yes github:fidian/a GH/refs/tags/1.5.0.tar.gz
+yes github:fidian/a@* GH/refs/tags/1.5.0.tar.gz
+no github:fidian/a@^2.0.0 GH/refs/tags/1.5.0.tar.gz
+no github:fidian/a@^1.5.0 GH/refs/tags/latest.tar.gz
+no github:fidian/a@^1.5.0 GH/SHA.tar.gz
+no github:fidian/a@^1.5.0 GH/1.5.0.tar.gz
+no github:fidian/a@^1.5.0 GH/refs/heads/1.5.0.tar.gz
+no github:fidian/a@^1.5.0 https://evil.example/x/fidian/a/archive/refs/tags/1.5.0.tar.gz
+no github:fidian/a@^1.5.0 https://evil.example/https://github.com/fidian/a/archive/refs/tags/1.5.0.tar.gz
+no github:fidian/a@^1.5.0 https://github.com.evil.example/fidian/a/archive/refs/tags/1.5.0.tar.gz
+no github:other/a@^1.5.0 GH/refs/tags/1.5.0.tar.gz
+no github:fidian/a@^1.5.0 https://github.com/fidian/ab/archive/refs/tags/1.5.0.tar.gz
+yes github:fidian/a@stable GH/refs/tags/stable.tar.gz
+no github:fidian/a@stable GH/refs/tags/other.tar.gz
+no github:fidian/a@stable GH/refs/tags/1.5.0.tar.gz
+no github:fidian/a@stable GH/stable.tar.gz
+yes github:fidian/a@v1.5.0 GH/refs/tags/v1.5.0.tar.gz
+yes github:fidian/a@0123456789abcdef0123456789abcdef01234567 GH/SHA.tar.gz
+yes github:fidian/a@0123456789ABC GH/SHA.tar.gz
+yes github:fidian/a@0123456789abc GH/0123456789abc.tar.gz
+no github:fidian/a@abcdef0 GH/SHA.tar.gz
+no github:fidian/a@0123456789abc GH/0123456789abcdef.tar.gz
+yes github:fidian/a@develop GH/SHA.tar.gz
+yes github:fidian/a GH/SHA.tar.gz
+no github:fidian/a@develop GH/develop.tar.gz
+no github:fidian/a@develop GH/refs/heads/develop.tar.gz
+no github:fidian/a@develop https://github.com/evil/a/archive/SHA.tar.gz
+no github:nonsense GH/SHA.tar.gz
+yes https://u:p@example.com/a.tgz?x=1 https://example.com/a.tgz
+no https://example.com/a.tgz https://example.com/b.tgz
+no ./folder https://example.com/a.tgz
+yes ./folder
+no https://example.com/a.tgz
+no ^1.0.0
+CASES
+}
+
+unittest::case::check-github-uses-configured-base() {
+    export BPM_GITHUB_URL=https://git.example.com
+    bpm::bundleCheckSource out bpm.ini a github:x/a@^1.0.0 https://git.example.com/x/a/archive/refs/tags/1.0.0.tar.gz 1.0.0 || return 1
+    bpm::bundleCheckSource out bpm.ini a github:x/a@^1.0.0 https://github.com/x/a/archive/refs/tags/1.0.0.tar.gz 1.0.0 2> /dev/null && return 1
 
     return 0
+}
+
+# Makes a pull request's version of a package that is not in the registry, and
+# edits both the header and the contents of the bundle to match it.
+#
+# $1 - Package name.
+makeEvil() {
+    local new old
+
+    old=$(bpm::sha256 "$TEST_TMP/registry/$1-1.0.0.tar.gz")
+    cp -R "$TEST_TMP/build" "$TEST_TMP/evil"
+    echo "EVIL=true" >> "$TEST_TMP/evil/$1-1.0.0/lib"
+    tar czf "$TEST_TMP/evil/$1-1.0.0.tar.gz" -C "$TEST_TMP/evil" "$1-1.0.0"
+    new=$(bpm::sha256 "$TEST_TMP/evil/$1-1.0.0.tar.gz")
+    edit "s,registry/$1-1,evil/$1-1,
+s/$old/$new/
+/^LOADED=.*$1-1/a\\
+EVIL=true"
+    grep -q EVIL out
+}
+
+unittest::case::check-other-archive-of-a-direct-dependency() {
+    makeEvil a || return 1
+    checkFails "out has a 1.0.0 from file://$TEST_TMP/evil/a-1.0.0.tar.gz, but the registry has it at file://$TEST_TMP/registry/a-1.0.0.tar.gz" || return 1
+
+    # With the registry changed too, nothing else is wrong with it.
+    sed 's,registry/a-1,evil/a-1,' "$TEST_TMP/registry/packages/a.ini" > ini
+    mv ini "$TEST_TMP/registry/packages/a.ini"
+    bpm bundle --check -o out script
+}
+
+unittest::case::check-other-archive-of-a-transitive-dependency() {
+    makeEvil b || return 1
+    checkFails "out has b 1.0.0 from file://$TEST_TMP/evil/b-1.0.0.tar.gz, but the registry has it at"
+}
+
+unittest::case::check-transitive-range() {
+    # b 2.0.0 is in the registry, but a asks for ^1.0.0.
+    makeRelease b 2.0.0
+    edit "s/^#   b 1.0.0/#   b 2.0.0/"
+    checkFails "out has b 2.0.0, which is not in the range ^1.0.0 in a"
+}
+
+unittest::case::check-transitive-conflict-is-what-install-does() {
+    # The project's b is installed first; for a, bpm install only warns.
+    makeRelease b 2.0.0
+    bpmTest::write bpm.ini $'[dependencies]\nb=^2.0.0\na=^1.0.0'
+    bpm bundle --update -o out script > /dev/null 2>&1 || return 1
+    bpm bundle --check -o out script || return 1
+
+    # The project's own range is checked, also when b was seen before.
+    bpmTest::write bpm.ini $'[dependencies]\na=^1.0.0\nb=^2.0.0'
+    bpm bundle --update -o out script > /dev/null 2>&1 || return 1
+    checkFails "out has b 1.0.0, which is not in the range ^2.0.0 in bpm.ini"
+}
+
+unittest::case::check-version-not-in-registry() {
+    bpmTest::write "$TEST_TMP/registry/packages/b.ini" $'[versions]\n1.1.0=file:///x'
+    checkFails "out has b 1.0.0, which is not a version in the registry"
+}
+
+unittest::case::check-registry-not-reachable() {
+    mv "$TEST_TMP/registry/packages" "$TEST_TMP/no-registry"
+    checkFails "a is not in the registry, or the registry could not be reached"
+}
+
+unittest::case::check-registry-without-versions() {
+    bpmTest::write "$TEST_TMP/registry/packages/b.ini" "[b]
+downloadUrl=file://$TEST_TMP/registry/b-1.0.0.tar.gz"
+    bpm bundle --check -o out script || return 1
+    bpmTest::write "$TEST_TMP/registry/packages/b.ini" $'[b]\ndownloadUrl=file:///x'
+    checkFails "but the registry has it at file:///x"
+}
+
+unittest::case::check-planted-package-without-url() {
+    # bpm-modules could be part of the pull request.
+    mv "$TEST_TMP/not-installed" bpm-modules
+    edit 's/source: .*b-1.*/source: unknown/'
+    checkFails "out has no URL for b, so it can not be checked"
 }
 
 unittest::case::modes-are-exclusive() {

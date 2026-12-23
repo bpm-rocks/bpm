@@ -10,9 +10,10 @@
 # `bpm-modules` folder next to it. A script in the project may also include
 # the project's own library; see `bpm::bundleOwnName`.
 #
-# `--check` does not use the installed packages or the registry. It downloads
-# the archives in the output file's header (see `bpm::bundleRestore`), bundles
-# with those and compares, so new releases never make it fail.
+# `--check` does not use the installed packages. It downloads the archives in
+# the output file's header, after checking that they are from where
+# `bpm.ini` says (see `bpm::bundleRestore`), bundles with those and compares.
+# New releases never make it fail.
 # `--outdated` reports them instead (see `bpm::bundleOutdated`).
 #
 # Returns true (0) on success, also when `--outdated` lists packages. Returns
@@ -20,7 +21,7 @@
 # date.
 bpm::bundle() {
     # bundleOwnDir and bundleOwnName are used by bpm::bundlePackageDir,
-    # bundleCheckFile by bpm::bundleVisit, and header* are set by
+    # bundleCheckFile by bpm::bundleRestore, and header* are set by
     # bpm::bundleReadHeader.
     # shellcheck disable=SC2034
     local bundleCheck bundleCheckFile bundleDir bundleEntry bundleIni bundleMode bundleModules bundleOutdated bundleOutput bundleOwnDir bundleOwnName bundlePkgs bundleStatus bundleTemp bundleTempEntry bundleTempModules bundleUpdate headerNames headerShas headerUrls headerVersions
@@ -196,9 +197,8 @@ bpm::bundle() {
         # shellcheck disable=SC2034
         bundleCheckFile=$bundleOutput
 
-        if ! bpm::bundleCheckRanges "$bundleOutput" "$bundleIni" ||
-            ! bundleTempModules=$(mktemp -d "${TMPDIR:-/tmp}/bpm-bundle-modules.XXXXXX") ||
-            ! bpm::bundleRestore "$bundleTempModules" "$bundleModules"; then
+        if ! bundleTempModules=$(mktemp -d "${TMPDIR:-/tmp}/bpm-bundle-modules.XXXXXX") ||
+            ! bpm::bundleRestore "$bundleTempModules" "$bundleModules" "$bundleIni" ""; then
             bundleStatus=1
         fi
 

@@ -22,7 +22,7 @@
 # The arrays are the caller's.
 # shellcheck disable=SC2034
 bpm::bundleReadHeader() {
-    local alnum=ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789 readLine readName readNum readPart readPublic readUrl readVersion
+    local alnum=ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789 readLine readName readNum readPart readPath readPublic readUrl readVersion
 
     headerNames=()
     headerVersions=()
@@ -108,6 +108,15 @@ bpm::bundleReadHeader() {
 
                     if [[ "$readUrl" != https://["$alnum"]* && "$readUrl" != file:///* ]]; then
                         log::error "$1:$readNum: the URL of $readName must start with https://. Install it from an https:// URL and bundle again."
+
+                        return 1
+                    fi
+
+                    # "." and ".." folders, also written as "%2e".
+                    readPath=${readUrl//%2[eE]/.}/
+
+                    if [[ "$readPath" == */./* || "$readPath" == */../* ]]; then
+                        log::error "$1:$readNum: the URL of $readName has a \"..\" or \".\" in its path."
 
                         return 1
                     fi

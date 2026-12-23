@@ -121,12 +121,15 @@ The libraries are the `[dependencies]` of the closest `bpm.ini`, and theirs, as 
 
 A line of `SCRIPT` that is only `bpm::include NAME` is replaced by NAME and the libraries it needs that are not in the bundle yet, so a script can choose where they go; lines that are only `. bpm` or `source bpm` are removed. Bundling the same files always gives the same bytes. `--update` installs the latest version in range of each dependency first. `-` as `SCRIPT` reads stdin.
 
-`--check` bundles again with exactly the packages in the header of `FILE` and compares, so a new release of a library never makes it fail. It downloads each archive from its URL into a temporary folder and verifies its SHA-256; it doesn't need `bpm install` and doesn't use the registry. It exits with 1 when:
+`--check` bundles again with exactly the packages in the header of `FILE` and compares, so a new release of a library never makes it fail. It downloads each archive from its URL into a temporary folder and verifies its SHA-256; it doesn't need `bpm install`. It exits with 1 when:
 
 * the script, the project's own library or `FILE` changed, or this version of bpm bundles differently ("out of date");
 * a version in the header is not in the range in `bpm.ini`, or a dependency is not in the header;
+* a URL in the header is not where the package comes from, see below;
 * an archive can't be downloaded, or its checksum is different;
 * the header was edited: names, versions, URLs and checksums must be as `bpm bundle` writes them, and URLs must be `https://` (or `file://`, for tests), without a password or query.
+
+So that nobody can point the header at another archive, `--check` compares each URL, also of the dependencies of dependencies, with what the `bpm.ini` that needs the package asks for. Packages in a version range must have the registry's URL for the version in the header; the check fails when the registry doesn't have that version or can't be reached. For `github:USER/REPO@REF` the URL must be of that repository, with the tag REF, a version tag in the range REF, or the commit REF. For a branch, or without REF in a repository without version tags, any full commit hash is accepted, because the branch moves. GitHub also serves commits of forks from the original repository's URL, so use a tag, a range or a commit when others can propose changes to your bundle. A branch named like a commit hash can't be checked.
 
 A package that was installed from a folder or a local archive has no URL in the header. For those, `--check` uses the installed copy in `bpm-modules/`, so run `bpm install` first.
 

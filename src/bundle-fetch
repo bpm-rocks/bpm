@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+# Downloads one archive for `bpm bundle --check` and expands it, only when its
+# SHA-256 is the one in the bundle's header.
+#
+# $1 - Folder for the package. It must not exist.
+# $2 - Name and version, for error messages.
+# $3 - URL.
+# $4 - SHA-256.
+#
+# Returns true (0) on success, 1 with an error message on any failure.
+bpm::bundleFetch() {
+    local fetchPublic fetchSha
+
+    bpm::publicUrl fetchPublic "$3"
+    log::debug "Downloading: $fetchPublic"
+    mkdir "$1" || return 1
+
+    # Only read regular files, not devices or pipes.
+    if [[ "$3" == file://* && ! -f "${3#file://}" ]] || ! bpm::getUrl "$3" > "$1/.bpm-archive"; then
+        log::error "Unable to download $2 from $fetchPublic, so the bundle can not be checked."
+
+        return 1
+    fi
+
+    if ! fetchSha=$(bpm::sha256 "$1/.bpm-archive"); then
+        log::error "Unable to compute the SHA-256 of $2. Install sha256sum, shasum or openssl."
+
+        return 1
+    fi
+
+    if [[ "$fetchSha" != "$4" ]]; then
+        log::error "Checksum mismatch for $2 from $fetchPublic"
+        log::error "The bundle's header has sha256 $4, but the archive has $fetchSha. The archive or the header was changed."
+
+        return 1
+    fi
+
+    if ! bpm::expandArchive "$1" ".bpm-archive"; then
+        log::error "Unable to expand the archive of $2 from $fetchPublic"
+
+        return 1
+    fi
+
+    rm "${1:?}/.bpm-archive" || return 1
+    bpm::fixPackageNesting "$1" || return 1
+    bpm::writeSourceRecord "$1" "" "$3" "$fetchSha"
+}
