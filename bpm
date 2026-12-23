@@ -3845,13 +3845,15 @@ bpm::bundle() {
 #
 # * None, `*` or a range: `refs/tags/VERSION.tar.gz` with a version in it.
 # * A tag: `refs/tags/REF.tar.gz`. This goes before a range, as in install.
-# * A commit: `COMMIT.tar.gz` with the full hash, starting with REF, or with
-#   REF exactly as written, which is what `bpm install` downloads.
-# * None or a branch: `COMMIT.tar.gz` with a full hash. Which commit can not be
-#   checked: the branch moves. GitHub also serves commits of forks this way,
-#   so name a tag, a range or a commit to be safe.
+# * A full commit hash, 40 digits: `REF.tar.gz`.
 #
-# Returns true (0) when the URL is allowed, 1 otherwise.
+# Nothing else is allowed. GitHub also serves the commits of forks from the
+# original repository's URL, so for a branch, a short hash or no REF, a commit
+# in the URL does not prove anything.
+#
+# Returns true (0) when the URL is allowed. Returns 2 when it is a commit of
+# the repository, or of a fork, that REF does not name in full. Returns 1 for
+# any other URL.
 # The github* variables are the caller's.
 # shellcheck disable=SC2154
 bpm::bundleCheckGithub() {
@@ -3870,22 +3872,19 @@ bpm::bundleCheckGithub() {
     if [[ "$hubRest" == refs/tags/* ]]; then
         hubRest=${hubRest#refs/tags/}
         [[ -z "$hubRef" || "$hubRest" != "$hubRef" ]] || return 0
-        bpm::isVersion "$hubRest" && bpm::isVersionRange "$hubRef" && semver::satisfies "$hubRest" "${hubRef:-*}" 2> /dev/null
+        bpm::isVersion "$hubRest" && bpm::isVersionRange "$hubRef" && semver::satisfies "$hubRest" "${hubRef:-*}" 2> /dev/null && return 0
 
-        return "$?"
+        return 1
     fi
 
     if [[ -n "$hubRef" ]] && bpm::isVersionRange "$hubRef"; then
         return 1
     fi
 
-    if [[ "$hubRef" =~ ^[0123456789abcdefABCDEF]{7,40}$ ]]; then
-        [[ "$hubRest" != "$hubRef" ]] || return 0
-        string::toLower hubRef "$hubRef"
-        [[ "$hubRest" == "$hubRef"* ]] || return 1
-    fi
-
-    [[ "$hubRest" =~ ^[0123456789abcdef]{40,64}$ ]]
+    [[ "$hubRef" =~ ^[0123456789abcdefABCDEF]{40}$ ]] || return 2
+    string::toLower hubRef "$hubRef"
+    string::toLower hubRest "$hubRest"
+    [[ "$hubRest" == "$hubRef" ]]
 }
 
 
@@ -3912,7 +3911,7 @@ bpm::bundleCheckGithub() {
 bpm::bundleCheckSource() {
     # github* are set by bpm::parseGithubSpec for bpm::bundleCheckGithub.
     # shellcheck disable=SC2034
-    local githubRef githubRepo githubUser sourceData sourcePrefix sourceSpec sourceUrl sourceVersions
+    local githubRef githubRepo githubUser sourceData sourcePrefix sourceSpec sourceStatus sourceUrl sourceVersions
 
     bpm::publicUrl sourceSpec "$4"
     sourceSpec=${sourceSpec//[![:print:]]/?}
@@ -3935,7 +3934,20 @@ bpm::bundleCheckSource() {
     fi
 
     if [[ "$4" == github:* ]]; then
-        if ! bpm::parseGithubSpec "$4" || ! bpm::bundleCheckGithub "$5"; then
+        sourceStatus=1
+
+        if bpm::parseGithubSpec "$4"; then
+            sourceStatus=0
+            bpm::bundleCheckGithub "$5" || sourceStatus=$?
+        fi
+
+        if [[ "$sourceStatus" -eq 2 ]]; then
+            log::error "$3 is bundled from a commit that can not be verified; use a tag, a version range or a full commit hash in bpm.ini. $2 asks for $sourceSpec, $1 has $5."
+
+            return 1
+        fi
+
+        if [[ "$sourceStatus" -ne 0 ]]; then
             log::error "$2 asks for $3 from $sourceSpec, which is not what $1 has: $5. Bundle it again with --update instead of --check."
 
             return 1
@@ -5980,7 +5992,8 @@ Options:
                 the header of FILE from -o, and compare it with FILE. The
                 archives are downloaded and their SHA-256 is verified, and
                 their URLs must be the registry's for those versions, or
-                what bpm.ini asks for;
+                what bpm.ini asks for. github: packages need a tag, a range
+                or a full commit hash there, not a branch or short hash;
                 'bpm install' is not needed, except for packages that came
                 from a local folder or archive. Exits with 1 when FILE is
                 missing or different, an archive changed, is from somewhere

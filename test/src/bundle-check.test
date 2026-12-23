@@ -251,7 +251,7 @@ unittest::case::check-no-packages() {
 }
 
 unittest::case::check-other-sources() {
-    local github result sha spec url want
+    local github output result sha spec url want
 
     github=https://github.com/Fidian/a/archive
     sha=0123456789abcdef0123456789abcdef01234567
@@ -259,7 +259,11 @@ unittest::case::check-other-sources() {
     while read -r want spec url; do
         url=${url/GH/$github}
         result=yes
-        bpm::bundleCheckSource out bpm.ini a "$spec" "${url/SHA/$sha}" 1.5.0 2> /dev/null || result=no
+        output=$(bpm::bundleCheckSource out bpm.ini a "$spec" "${url/SHA/$sha}" 1.5.0 2>&1) || result=no
+
+        if [[ "$output" == *"a is bundled from a commit that can not be verified; use a tag, a version range or a full commit hash in bpm.ini"* ]]; then
+            result=commit
+        fi
 
         if [[ "$result" != "$want" ]]; then
             echo "Expected $want: $spec $url"
@@ -284,17 +288,21 @@ no github:fidian/a@^1.5.0 https://github.com/fidian/ab/archive/refs/tags/1.5.0.t
 yes github:fidian/a@stable GH/refs/tags/stable.tar.gz
 no github:fidian/a@stable GH/refs/tags/other.tar.gz
 no github:fidian/a@stable GH/refs/tags/1.5.0.tar.gz
-no github:fidian/a@stable GH/stable.tar.gz
+commit github:fidian/a@stable GH/stable.tar.gz
 yes github:fidian/a@v1.5.0 GH/refs/tags/v1.5.0.tar.gz
 yes github:fidian/a@0123456789abcdef0123456789abcdef01234567 GH/SHA.tar.gz
-yes github:fidian/a@0123456789ABC GH/SHA.tar.gz
-yes github:fidian/a@0123456789abc GH/0123456789abc.tar.gz
-no github:fidian/a@abcdef0 GH/SHA.tar.gz
-no github:fidian/a@0123456789abc GH/0123456789abcdef.tar.gz
-yes github:fidian/a@develop GH/SHA.tar.gz
-yes github:fidian/a GH/SHA.tar.gz
-no github:fidian/a@develop GH/develop.tar.gz
-no github:fidian/a@develop GH/refs/heads/develop.tar.gz
+yes github:fidian/a@0123456789ABCDEF0123456789abcdef01234567 GH/SHA.tar.gz
+no github:fidian/a@1123456789abcdef0123456789abcdef01234567 GH/SHA.tar.gz
+no github:fidian/a@0123456789abcdef0123456789abcdef01234567 GH/refs/tags/1.5.0.tar.gz
+commit github:fidian/a@0123456789abc GH/SHA.tar.gz
+commit github:fidian/a@0123456789abc GH/0123456789abc.tar.gz
+commit github:fidian/a@abcdef0 GH/SHA.tar.gz
+commit github:fidian/a@0123456789abc GH/0123456789abcdef.tar.gz
+commit github:fidian/a@develop GH/SHA.tar.gz
+commit github:fidian/a GH/SHA.tar.gz
+commit github:fidian/a@* GH/SHA.tar.gz
+commit github:fidian/a@develop GH/develop.tar.gz
+commit github:fidian/a@develop GH/refs/heads/develop.tar.gz
 no github:fidian/a@develop https://github.com/evil/a/archive/SHA.tar.gz
 no github:nonsense GH/SHA.tar.gz
 yes https://u:p@example.com/a.tgz?x=1 https://example.com/a.tgz
@@ -312,6 +320,26 @@ unittest::case::check-github-uses-configured-base() {
     bpm::bundleCheckSource out bpm.ini a github:x/a@^1.0.0 https://github.com/x/a/archive/refs/tags/1.0.0.tar.gz 1.0.0 2> /dev/null && return 1
 
     return 0
+}
+
+unittest::case::branches-can-be-bundled-but-not-checked() {
+    local sha
+
+    sha=0123456789abcdef0123456789abcdef01234567
+    mkdir -p "$TEST_TMP/gh/x/a/archive"
+    cp "$TEST_TMP/registry/a-1.0.0.tar.gz" "$TEST_TMP/gh/x/a/archive/$sha.tar.gz"
+    export BPM_GITHUB_URL="file://$TEST_TMP/gh"
+
+    bpm::gitLsRemote() {
+        printf '%s\trefs/heads/develop\n' 0123456789abcdef0123456789abcdef01234567
+    }
+
+    bpmTest::write bpm.ini $'[dependencies]\na=github:x/a@develop'
+    bpm bundle --update -o out script > /dev/null 2>&1 || return 1
+    checkFails "a is bundled from a commit that can not be verified" || return 1
+    bpmTest::write bpm.ini "[dependencies]
+a=github:x/a@$sha"
+    bpm bundle --check -o out script
 }
 
 # Makes a pull request's version of a package that is not in the registry, and

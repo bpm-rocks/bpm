@@ -46,7 +46,8 @@ Options:
                 the header of FILE from -o, and compare it with FILE. The
                 archives are downloaded and their SHA-256 is verified, and
                 their URLs must be the registry's for those versions, or
-                what bpm.ini asks for;
+                what bpm.ini asks for. github: packages need a tag, a range
+                or a full commit hash there, not a branch or short hash;
                 'bpm install' is not needed, except for packages that came
                 from a local folder or archive. Exits with 1 when FILE is
                 missing or different, an archive changed, is from somewhere

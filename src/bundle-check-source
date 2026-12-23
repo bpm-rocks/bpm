@@ -22,7 +22,7 @@
 bpm::bundleCheckSource() {
     # github* are set by bpm::parseGithubSpec for bpm::bundleCheckGithub.
     # shellcheck disable=SC2034
-    local githubRef githubRepo githubUser sourceData sourcePrefix sourceSpec sourceUrl sourceVersions
+    local githubRef githubRepo githubUser sourceData sourcePrefix sourceSpec sourceStatus sourceUrl sourceVersions
 
     bpm::publicUrl sourceSpec "$4"
     sourceSpec=${sourceSpec//[![:print:]]/?}
@@ -45,7 +45,20 @@ bpm::bundleCheckSource() {
     fi
 
     if [[ "$4" == github:* ]]; then
-        if ! bpm::parseGithubSpec "$4" || ! bpm::bundleCheckGithub "$5"; then
+        sourceStatus=1
+
+        if bpm::parseGithubSpec "$4"; then
+            sourceStatus=0
+            bpm::bundleCheckGithub "$5" || sourceStatus=$?
+        fi
+
+        if [[ "$sourceStatus" -eq 2 ]]; then
+            log::error "$3 is bundled from a commit that can not be verified; use a tag, a version range or a full commit hash in bpm.ini. $2 asks for $sourceSpec, $1 has $5."
+
+            return 1
+        fi
+
+        if [[ "$sourceStatus" -ne 0 ]]; then
             log::error "$2 asks for $3 from $sourceSpec, which is not what $1 has: $5. Bundle it again with --update instead of --check."
 
             return 1

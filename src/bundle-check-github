@@ -11,13 +11,15 @@
 #
 # * None, `*` or a range: `refs/tags/VERSION.tar.gz` with a version in it.
 # * A tag: `refs/tags/REF.tar.gz`. This goes before a range, as in install.
-# * A commit: `COMMIT.tar.gz` with the full hash, starting with REF, or with
-#   REF exactly as written, which is what `bpm install` downloads.
-# * None or a branch: `COMMIT.tar.gz` with a full hash. Which commit can not be
-#   checked: the branch moves. GitHub also serves commits of forks this way,
-#   so name a tag, a range or a commit to be safe.
+# * A full commit hash, 40 digits: `REF.tar.gz`.
 #
-# Returns true (0) when the URL is allowed, 1 otherwise.
+# Nothing else is allowed. GitHub also serves the commits of forks from the
+# original repository's URL, so for a branch, a short hash or no REF, a commit
+# in the URL does not prove anything.
+#
+# Returns true (0) when the URL is allowed. Returns 2 when it is a commit of
+# the repository, or of a fork, that REF does not name in full. Returns 1 for
+# any other URL.
 # The github* variables are the caller's.
 # shellcheck disable=SC2154
 bpm::bundleCheckGithub() {
@@ -36,20 +38,17 @@ bpm::bundleCheckGithub() {
     if [[ "$hubRest" == refs/tags/* ]]; then
         hubRest=${hubRest#refs/tags/}
         [[ -z "$hubRef" || "$hubRest" != "$hubRef" ]] || return 0
-        bpm::isVersion "$hubRest" && bpm::isVersionRange "$hubRef" && semver::satisfies "$hubRest" "${hubRef:-*}" 2> /dev/null
+        bpm::isVersion "$hubRest" && bpm::isVersionRange "$hubRef" && semver::satisfies "$hubRest" "${hubRef:-*}" 2> /dev/null && return 0
 
-        return "$?"
+        return 1
     fi
 
     if [[ -n "$hubRef" ]] && bpm::isVersionRange "$hubRef"; then
         return 1
     fi
 
-    if [[ "$hubRef" =~ ^[0123456789abcdefABCDEF]{7,40}$ ]]; then
-        [[ "$hubRest" != "$hubRef" ]] || return 0
-        string::toLower hubRef "$hubRef"
-        [[ "$hubRest" == "$hubRef"* ]] || return 1
-    fi
-
-    [[ "$hubRest" =~ ^[0123456789abcdef]{40,64}$ ]]
+    [[ "$hubRef" =~ ^[0123456789abcdefABCDEF]{40}$ ]] || return 2
+    string::toLower hubRef "$hubRef"
+    string::toLower hubRest "$hubRest"
+    [[ "$hubRest" == "$hubRef" ]]
 }
