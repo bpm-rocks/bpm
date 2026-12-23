@@ -62,6 +62,8 @@ Packages needed to work on this one, such as a test framework. They are installe
 
 Commands that `bpm run NAME` runs from the folder with the `bpm.ini` file. Extra arguments to `bpm run` are added to the end of the command.
 
+Names keep their capitalization: `Test` and `test` can be two scripts. When no name has the same capitalization as NAME, capitalization is ignored, so `bpm run test` runs `Test` if it is the only one. When a name is repeated, the last one is used.
+
 
 `[install]`
 -----------

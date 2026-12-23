@@ -1,0 +1,62 @@
+#!/usr/bin/env bash
+# bpm and the set up are found at run time. unittest calls the test cases
+# (SC2317 is the older ShellCheck name of SC2329).
+# shellcheck disable=SC1091,SC2317,SC2329
+# Tests util/outdated-issue with a fake gh that records what it is called with.
+. bpm
+bpm::include unittest
+unittest::run
+
+unittest::setup() {
+    SCRIPT="$PWD/../../util/outdated-issue"
+    . ../setup ../..
+    mkdir bin
+    cat > bin/gh <<'GH'
+#!/usr/bin/env bash
+if [[ "$1" == api ]]; then
+    printf '%s' "$ISSUE"
+else
+    printf '[%s]' "$@" >> calls
+fi
+GH
+    chmod 755 bin/gh
+    export GH_REPO=x/y ISSUE=""
+}
+
+unittest::teardown() {
+    bpmTest::teardown
+}
+
+runScript() {
+    PATH="$PWD/bin:$PATH" "$BASH" "$SCRIPT" list > /dev/null
+}
+
+unittest::case::opens() {
+    # shellcheck disable=SC2016
+    echo 'a 1.0.0 -> 1.1.0 $(touch pwned)' > list
+    runScript || return 1
+    [[ "$(cat calls)" == "[issue][create][--title][Bundled libraries are outdated][--body-file][list.body]" ]] || return 1
+    # shellcheck disable=SC2016
+    grep -qF '    a 1.0.0 -> 1.1.0 $(touch pwned)' list.body || return 1
+    [[ ! -e pwned ]]
+}
+
+unittest::case::updates() {
+    ISSUE=12
+    echo "a 1.0.0 -> 1.1.0" > list
+    runScript || return 1
+    [[ "$(cat calls)" == "[issue][edit][12][--body-file][list.body]" ]]
+}
+
+unittest::case::closes() {
+    ISSUE=12
+    : > list
+    runScript || return 1
+    [[ "$(cat calls)" == "[issue][close][12]"* ]]
+}
+
+unittest::case::nothing-to-do() {
+    : > list
+    runScript || return 1
+    [[ ! -e calls ]]
+}

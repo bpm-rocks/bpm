@@ -1,0 +1,336 @@
+#!/usr/bin/env bash
+# Tests of "bpm bundle --check" and "--outdated" with packages from a registry
+# in a local folder.
+# bpm, the set up and the fixtures are found at run time. unittest calls the
+# test cases, and the tests replace functions with stubs (SC2317 is the older
+# ShellCheck name of SC2329).
+# shellcheck disable=SC1091,SC2317,SC2329
+. bpm
+bpm::include unittest
+unittest::run
+
+unittest::setup() {
+    . ../setup ../..
+    mkdir project registry
+    cd project || exit 1
+    export BPM_REGISTRY_URL="file://$TEST_TMP/registry"
+    makeRelease b 1.0.0
+    makeRelease a 1.0.0 'b=^1.0.0'
+    bpmTest::write bpm.ini $'[package]\nname=tool\n[dependencies]\na=^1.0.0'
+    bpmTest::write script $'#!/usr/bin/env bash\n. bpm\nbpm::include a\necho "$LOADED"'
+    bpm bundle --update -o out script > /dev/null 2>&1 || exit 1
+
+    # --check does not need the installed packages.
+    mv bpm-modules "$TEST_TMP/not-installed"
+}
+
+unittest::teardown() {
+    bpmTest::teardown
+}
+
+# Adds a release of a package to the registry.
+#
+# $1 - Package name.
+# $2 - Version.
+# $3 - Dependency lines. Optional.
+makeRelease() {
+    local folder
+
+    folder="$TEST_TMP/build/$1-$2"
+    bpmTest::write "$folder/bpm.ini" $'[package]\nname='"$1"$'\nversion='"$2"$'\ninclude=lib\n[dependencies]\n'"${3-}"
+    bpmTest::write "$folder/lib" "LOADED=\"\${LOADED-}$1-$2 \""
+    makeArchive "$1-$2"
+
+    if [[ ! -f "$TEST_TMP/registry/packages/$1.ini" ]]; then
+        bpmTest::write "$TEST_TMP/registry/packages/$1.ini" '[versions]'
+    fi
+
+    echo "$2=file://$TEST_TMP/registry/$1-$2.tar.gz" >> "$TEST_TMP/registry/packages/$1.ini"
+}
+
+# Makes the archive of a release from its folder.
+#
+# $1 - NAME-VERSION.
+makeArchive() {
+    tar czf "$TEST_TMP/registry/$1.tar.gz" -C "$TEST_TMP/build" "$1"
+}
+
+# Runs --check, which must fail, and tests that the message has all of the
+# arguments. It must also clean up and leave the bundle alone.
+checkFails() {
+    local output text
+
+    cp out before
+    mkdir -p "$TEST_TMP/checktemp"
+    output=$(TMPDIR="$TEST_TMP/checktemp" bpm bundle --check -o out script 2>&1) && return 1
+    cmp -s out before || return 1
+    [[ "$(echo "$TEST_TMP/checktemp/"*)" == *"/*" ]] || return 1
+
+    for text in "$@"; do
+        if [[ "$output" != *"$text"* ]]; then
+            echo "Missing: $text"
+            echo "Output: $output"
+
+            return 1
+        fi
+    done
+}
+
+# Edits the bundle.
+#
+# $1 - Script for sed.
+edit() {
+    sed "$1" out > out.new && mv out.new out
+}
+
+unittest::case::check-without-install-or-registry() {
+    # Newer releases do not matter, and the registry is not read.
+    makeRelease a 1.1.0 'b=^1.0.0'
+    makeRelease b 1.1.0
+    mv "$TEST_TMP/registry/packages" "$TEST_TMP/no-registry"
+    bpm bundle --check -o out script || return 1
+    [[ ! -e bpm-modules ]]
+}
+
+unittest::case::check-ignores-installed-packages() {
+    makeRelease a 1.1.0
+    bpm::install > /dev/null || return 1
+    grep -q '^version=1.1.0' bpm-modules/a/bpm.ini || return 1
+    bpm bundle --check -o out script
+}
+
+unittest::case::check-from-stdin() {
+    bpm bundle --check -o out - < script
+}
+
+unittest::case::check-checksum-mismatch() {
+    echo "changed" >> "$TEST_TMP/build/b-1.0.0/lib"
+    makeArchive b-1.0.0
+    checkFails "Checksum mismatch for b 1.0.0 from file://$TEST_TMP/registry/b-1.0.0.tar.gz" || return 1
+
+    # It was not expanded.
+    bpm::expandArchive() {
+        echo "EXPANDED" > "$TEST_TMP/expanded"
+    }
+
+    bpm bundle --check -o out script 2> /dev/null && return 1
+    [[ ! -e "$TEST_TMP/expanded" ]]
+}
+
+unittest::case::check-download-failure() {
+    mv "$TEST_TMP/registry/b-1.0.0.tar.gz" "$TEST_TMP/gone"
+    checkFails "Unable to download b 1.0.0 from file://$TEST_TMP/registry/b-1.0.0.tar.gz" || return 1
+
+    # Devices and pipes are not read.
+    mkfifo "$TEST_TMP/registry/b-1.0.0.tar.gz"
+    checkFails "Unable to download b 1.0.0"
+}
+
+unittest::case::check-content-differs() {
+    echo "# edited" >> out
+    checkFails "out is out of date or was changed" "-# edited"
+}
+
+unittest::case::check-edited-version-in-header() {
+    edit 's/^#   b 1\.0\.0$/#   b 1.0.1/'
+    checkFails "out is out of date or was changed" "+#   b 1.0.0"
+}
+
+unittest::case::check-range-not-satisfied() {
+    bpmTest::write bpm.ini $'[dependencies]\na=^1.0.1'
+    checkFails "out has a 1.0.0, which is not in the range ^1.0.1 in bpm.ini"
+}
+
+unittest::case::check-dependency-not-in-header() {
+    bpmTest::write bpm.ini $'[dependencies]\na=^1.0.0\nc=*'
+    checkFails "c is in [dependencies] in bpm.ini, but not in the header of out"
+}
+
+unittest::case::check-script-includes-missing-package() {
+    echo "bpm::include c" >> script
+    checkFails "The script includes c, which is not bundled"
+}
+
+unittest::case::check-transitive-dependency-not-in-header() {
+    edit '/^#   b 1/,/^#$/d'
+    checkFails "b (needed by a) is not in the header of out"
+}
+
+unittest::case::check-rejects-hostile-headers() {
+    local change good text
+
+    cp out good
+    good="[a-z:/].*b-1\\.0\\.0\\.tar\\.gz"
+
+    while IFS='~' read -r change text; do
+        cp good out
+        edit "${change/GOOD/$good}"
+
+        if cmp -s good out || ! checkFails "$text"; then
+            echo "Accepted: $change"
+
+            return 1
+        fi
+    done <<'CASES'
+s,^#   b 1,#   ../b 1,~invalid package name in the header
+s,^#   b 1,#   .. 1,~invalid package name in the header
+s,^#   b 1,#   -b 1,~invalid package name in the header
+s,^#   b 1,#   B 1,~invalid package name in the header
+s,^#   a 1,#   b 1,~b is in the header more than once
+s,^#   b 1.*,#   b 1.0.0$(touch pwned),~invalid version of b in the header
+s,^#   b 1.*,#   b latest,~invalid version of b in the header
+s,source: GOOD,source: http://example.invalid/b.tgz,~the URL of b must start with https://
+s,source: GOOD,source: ftp://example.invalid/b.tgz,~the URL of b must start with https://
+s,source: GOOD,source: --config://x,~the URL of b must start with https://
+s,source: GOOD,source: https://-x/b.tgz,~the URL of b must start with https://
+s,source: GOOD,source: https://example.invalid/[1-9].tgz,~characters that are not allowed
+s,source: GOOD,source: https://example.invalid/$(id).tgz,~characters that are not allowed
+s,sha256: .*,sha256: unknown,~the header has no sha256 of b
+s,sha256: .*,sha256: 1234,~invalid sha256 of b
+s,sha256: .,sha256: G,~invalid sha256 of b
+s,^#     sha256: .*,,~the header is not as bpm bundle writes it
+s,^# again .*,#,~the header is not as bpm bundle writes it
+s,^# Bundled with.*,#,~out does not start with the header
+CASES
+
+    [[ ! -e pwned ]]
+}
+
+unittest::case::check-hides-credentials() {
+    local output
+
+    edit 's,source: file:.*b-1\.0\.0\.tar\.gz,source: https://user:hunter2@example.invalid/b.tgz?token=hunter3,'
+    output=$(bpm bundle --check -o out script 2>&1) && return 1
+    [[ "$output" == *"the URL of b has a user name, a password, a query"*"https://example.invalid/b.tgz"* ]] || return 1
+    [[ "$output" != *hunter* && "$output" != *user:* ]]
+}
+
+unittest::case::check-uses-the-recorded-https-url() {
+    # Only the header has the URLs.
+    edit "s,file://$TEST_TMP/registry/,https://example.invalid/dl/,"
+
+    bpm::getUrl() {
+        echo "$1" >> "$TEST_TMP/urls"
+        cat "$TEST_TMP/registry/${1##*/}"
+    }
+
+    bpm bundle --check -o out script || return 1
+    [[ "$(cat "$TEST_TMP/urls")" == $'https://example.invalid/dl/b-1.0.0.tar.gz\nhttps://example.invalid/dl/a-1.0.0.tar.gz' ]]
+}
+
+unittest::case::check-folder-dependency-uses-installed-copy() {
+    bpmTest::write bpm.ini $'[dependencies]\na=../build/a-1.0.0'
+    bpm bundle --update -o out script > /dev/null 2>&1 || return 1
+    bpm bundle --check -o out script || return 1
+    mv bpm-modules/a not-installed
+    checkFails "a was not bundled from a URL" "Run 'bpm install' first"
+}
+
+unittest::case::check-no-packages() {
+    bpmTest::write bpm.ini $'[package]\nname=tool\n[dependencies]'
+    bpmTest::write script 'echo hi'
+    bpm bundle -o out script || return 1
+    bpm bundle --check -o out script || return 1
+
+    # Without its end, the header is not complete.
+    head -n 3 out > out.new && mv out.new out
+    checkFails "the header is not as bpm bundle writes it"
+}
+
+unittest::case::check-ranges-of-urls-and-github() {
+    local headerNames headerUrls headerVersions
+
+    # bpm::bundleCheckRanges uses these.
+    # shellcheck disable=SC2034
+    headerNames=(a)
+    # shellcheck disable=SC2034
+    headerVersions=(1.0.0)
+    # shellcheck disable=SC2034
+    headerUrls=(https://github.com/fidian/a/archive/refs/tags/v1.5.0.tar.gz)
+    bpmTest::write bpm.ini $'[dependencies]\na=github:Fidian/a@^1.5.0'
+    bpm::bundleCheckRanges out bpm.ini || return 1
+    bpmTest::write bpm.ini $'[dependencies]\na=github:fidian/a@^2.0.0'
+    bpm::bundleCheckRanges out bpm.ini 2> /dev/null && return 1
+    bpmTest::write bpm.ini $'[dependencies]\na=github:other/a@^1.5.0'
+    bpm::bundleCheckRanges out bpm.ini 2> /dev/null && return 1
+    bpmTest::write bpm.ini $'[dependencies]\na=https://u:p@github.com/fidian/a/archive/refs/tags/v1.5.0.tar.gz?x=1'
+    bpm::bundleCheckRanges out bpm.ini || return 1
+    bpmTest::write bpm.ini $'[dependencies]\na=https://github.com/fidian/a/archive/refs/tags/v1.6.0.tar.gz'
+    bpm::bundleCheckRanges out bpm.ini 2> /dev/null && return 1
+
+    return 0
+}
+
+unittest::case::modes-are-exclusive() {
+    local output
+
+    output=$(bpm bundle --check --update -o out script 2>&1) && return 1
+    [[ "$output" == *"Use only one of --check, --outdated and --update"* ]] || return 1
+    bpm bundle --outdated --check -o out script 2> /dev/null && return 1
+    output=$(bpm bundle --outdated script 2>&1) && return 1
+    [[ "$output" == *"--outdated needs the bundle"* ]] || return 1
+    bpm bundle --outdated -o missing script 2> /dev/null && return 1
+
+    return 0
+}
+
+unittest::case::outdated-nothing() {
+    local output
+
+    cp out before
+    output=$(bpm bundle --outdated -o out script 2>&1) || return 1
+    [[ -z "$output" && ! -e bpm-modules ]] || return 1
+    cmp -s out before
+}
+
+unittest::case::outdated-lists-packages() {
+    local output
+
+    makeRelease a 1.2.0 $'b=^1.0.0\nc=*'
+    makeRelease a 2.0.0
+    makeRelease b 1.0.1
+    makeRelease c 0.1.0
+    output=$(bpm bundle --outdated -o out script 2> errors) || return 1
+    [[ "$output" == $'b 1.0.0 -> 1.0.1\nc (not bundled) -> 0.1.0\na 1.0.0 -> 1.2.0 (newest: 2.0.0, not in range)' ]] || return 1
+    [[ ! -s errors && ! -e bpm-modules ]]
+}
+
+unittest::case::outdated-not-in-range-is-not-on-stdout() {
+    local output
+
+    makeRelease a 2.0.0
+    output=$(bpm bundle --outdated -o out script 2> errors) || return 1
+    [[ -z "$output" ]] || return 1
+    [[ "$(cat errors)" == "Not in range: a 1.0.0 -> 2.0.0" ]]
+}
+
+unittest::case::outdated-no-longer-needed-and-changed() {
+    local output
+
+    # The same version again, without its dependency.
+    bpmTest::write "$TEST_TMP/build/a-1.0.0/bpm.ini" $'[package]\nname=a\nversion=1.0.0\ninclude=lib'
+    makeArchive a-1.0.0
+    output=$(bpm bundle --outdated -o out script) || return 1
+    [[ "$output" == $'a 1.0.0 (same version, different archive)\nb (no longer needed)' ]]
+}
+
+unittest::case::outdated-error() {
+    local output
+
+    mv "$TEST_TMP/registry/packages/b.ini" "$TEST_TMP/gone"
+    output=$(bpm bundle --outdated -o out script 2> errors) && return 1
+    [[ -z "$output" ]] || return 1
+    grep -q "Unable to find the latest versions" errors
+}
+
+unittest::case::outdated-hides-unsafe-versions() {
+    local output
+
+    # The version comes from the package's own bpm.ini.
+    makeRelease a 1.3.0
+    # shellcheck disable=SC2016
+    bpmTest::write "$TEST_TMP/build/a-1.3.0/bpm.ini" $'[package]\nname=a\nversion=`@x` <b>'
+    makeArchive a-1.3.0
+    output=$(bpm bundle --outdated -o out script) || return 1
+    [[ "$output" == $'a 1.0.0 -> (no version)\nb (no longer needed)' ]]
+}

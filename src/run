@@ -11,10 +11,15 @@
 # The command is looked up in `bpm.ini` and is executed. Any additional
 # arguments specified on the command line are appended to the defined command.
 #
+# Names are listed as they are written in `bpm.ini`. When a name is repeated
+# the last one is used. A name with the same capitalization is used first;
+# when there is none, capitalization is ignored, as before bpm 2.3.0. The
+# name of the `[scripts]` section is not case sensitive.
+#
 # Returns the result from running the command. Can return an error status
 # (not zero) when errors are detected.
 bpm::run() {
-    local cmd iniFile iniPrefix list scriptToRun
+    local cmd found iniData iniFile iniPrefix key keys list section sections
 
     if ! bpm::findParentIni iniFile; then
         echo "Unable to find bpm.ini." >&2
@@ -24,27 +29,49 @@ bpm::run() {
 
     log::debug "Loading bpm.ini: $iniFile"
     ini::prefix iniPrefix
-    ini::parse "$iniPrefix" "$(cat "$iniFile")"
+    iniData=$(cat "$iniFile") || return 1
+    ini::parse --keep-case "$iniPrefix" "$iniData"
+
+    # Collect the scripts of every spelling of [scripts], in order.
+    ini::get sections "$iniPrefix"
+    cmd=""
+    found=false
+    list=()
+
+    for section in "${sections[@]}"; do
+        string::toLower key "$section"
+        [[ "$key" == scripts ]] || continue
+        ini::get keys "$iniPrefix" "$section"
+
+        for key in ${keys[@]+"${keys[@]}"}; do
+            if [[ -z "${1-}" ]]; then
+                ini::getLast cmd "$iniPrefix" "$section" "$key"
+                list[${#list[@]}]="$key=$cmd"
+            elif [[ "$key" == "$1" ]]; then
+                ini::getLast cmd "$iniPrefix" "$section" "$key"
+                found=true
+            fi
+        done
+    done
 
     if [[ -z "${1-}" ]]; then
-        ini::get list "$iniPrefix" scripts
-
         if [[ "${#list[@]}" -eq 0 ]]; then
             echo "There are no scripts defined in $iniFile."
         else
             echo "Commands in $iniFile:"
             echo ""
 
-            for cmd in "${list[@]}"; do
-                ini::get scriptToRun "$iniPrefix" scripts "$cmd"
-                echo "$cmd=$scriptToRun"
-            done
+            printf '%s\n' "${list[@]}"
         fi
 
         return 0
     fi
 
-    ini::get cmd "$iniPrefix" scripts "$1"
+    # Without --keep-case, names in any capitalization are the same.
+    if ! $found; then
+        ini::parse "$iniPrefix" "$iniData"
+        ini::getLast cmd "$iniPrefix" scripts "$1"
+    fi
 
     if [[ -z "$cmd" ]]; then
         echo "Command does not exist in $iniFile: $1" >&2

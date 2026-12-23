@@ -23,7 +23,7 @@
 # descriptor, if no version is in the range or if the archive can not be
 # expanded.
 bpm::downloadPackageFromRegistry() {
-    local best checksum compared definitionPrefix dest iniData iniUrl publicUrl url version versions
+    local best checksum definitionPrefix dest iniData iniUrl publicUrl url versions
 
     # Download INI from website
     log::debug "Loading package information from registry: $2"
@@ -44,15 +44,7 @@ bpm::downloadPackageFromRegistry() {
     best=""
 
     if [[ "${#versions[@]}" -gt 0 ]]; then
-        for version in "${versions[@]}"; do
-            if semver::satisfies "$version" "$3" 2> /dev/null; then
-                semver::compare compared "$version" "${best:-0.0.0-0}"
-
-                if [[ "$compared" == 1 ]]; then
-                    best=$version
-                fi
-            fi
-        done
+        bpm::highestVersion best "$3" "${versions[@]}"
 
         if [[ -z "$best" ]]; then
             log::error "No version of $2 in the registry matches $3. Versions: ${versions[*]}"

@@ -26,7 +26,7 @@ Syntax:
 
 Commands:
 
-    bundle [--update] [--check] [-o FILE] SCRIPT
+    bundle [--check | --outdated | --update] [-o FILE] SCRIPT
                 Writes SCRIPT with the libraries it uses built in, so it
                 runs without bpm. See 'bpm help bundle'.
     help [TOPIC]
@@ -43,7 +43,7 @@ Commands:
                 or --global to install the packages globally.
     run <SCRIPT> [ARGUMENT [...]]
                 Runs a specified script. When arguments are included, they
-                are passed to the script.
+                are passed to the script. Without SCRIPT, lists the scripts.
     version     Display BPM version and build information.
 EOF
     fi

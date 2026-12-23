@@ -1,0 +1,86 @@
+#!/usr/bin/env bash
+# Lists the packages in a bundle that `bpm bundle --update` would change,
+# for `bpm bundle --outdated`. Installs the project's `[dependencies]` into
+# a temporary folder, the way `bpm install` does, and compares the result
+# with the bundle's header. Nothing in the project is changed.
+#
+# $1 - The project's `bpm.ini` file.
+#
+# Uses the arrays from `bpm::bundleReadHeader`.
+#
+# Writes one line to stdout for each package that would change, and nothing
+# when there is none. Newer releases that are not in range are added to
+# those lines, or written to stderr for packages that are not on stdout.
+# Names and versions are checked, so the output has no special characters.
+#
+# Returns true (0) when the list is complete, also when packages are
+# outdated. Returns 1 on errors.
+# The header* arrays are the caller's.
+# shellcheck disable=SC2154
+bpm::bundleOutdated() {
+    local outChange outDir outHas outIndex outNewest outPkg outPkgs outSha outSpec outVersion
+
+    outDir=$(mktemp -d "${TMPDIR:-/tmp}/bpm-bundle-modules.XXXXXX") || return 1
+
+    if ! bpm::bundleInstall "$1" "$outDir" > /dev/null || ! bpm::bundleResolve outPkgs "$1" "$outDir"; then
+        log::error "Unable to find the latest versions of the dependencies."
+        rm -rf "${outDir:?}"
+
+        return 1
+    fi
+
+    for outPkg in ${outPkgs[@]+"${outPkgs[@]}"}; do
+        bpm::bundleIniValue outVersion "$outDir/$outPkg" package version
+        bpm::readSourceRecord outSha "$outDir/$outPkg" sha256
+        bpm::readSourceRecord outSpec "$outDir/$outPkg" spec
+
+        if ! bpm::isVersion "$outVersion"; then
+            outVersion=""
+        fi
+
+        # Only the registry can tell about versions that are not in range.
+        outNewest=""
+
+        if [[ -n "$outVersion" && -n "$outSpec" ]] && bpm::isVersionRange "$outSpec"; then
+            bpm::registryNewest outNewest "$outPkg"
+        fi
+
+        if [[ -n "$outNewest" ]] && ! semver::satisfies "$outNewest" ">$outVersion" 2> /dev/null; then
+            outNewest=""
+        fi
+
+        outIndex=0
+
+        while [[ "$outIndex" -lt "${#headerNames[@]}" && "${headerNames[outIndex]}" != "$outPkg" ]]; do
+            outIndex=$((outIndex + 1))
+        done
+
+        outChange=""
+
+        if [[ "$outIndex" -eq "${#headerNames[@]}" ]]; then
+            outChange="(not bundled) -> ${outVersion:-(no version)}"
+        else
+            outHas=${headerVersions[outIndex]}
+
+            if [[ "$outHas" != "$outVersion" ]]; then
+                outChange="${outHas:-(no version)} -> ${outVersion:-(no version)}"
+            elif [[ -n "${headerShas[outIndex]}" && -n "$outSha" && "${headerShas[outIndex]}" != "$outSha" ]]; then
+                outChange="${outHas:-(no version)} (same version, different archive)"
+            fi
+        fi
+
+        if [[ -n "$outChange" ]]; then
+            echo "$outPkg $outChange${outNewest:+ (newest: $outNewest, not in range)}"
+        elif [[ -n "$outNewest" ]]; then
+            echo "Not in range: $outPkg $outVersion -> $outNewest" >&2
+        fi
+    done
+
+    for outPkg in ${headerNames[@]+"${headerNames[@]}"}; do
+        if ! array::contains "$outPkg" ${outPkgs[@]+"${outPkgs[@]}"}; then
+            echo "$outPkg (no longer needed)"
+        fi
+    done
+
+    rm -rf "${outDir:?}"
+}

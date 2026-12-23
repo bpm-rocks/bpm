@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# Finds the highest version of a package in the registry, in any range.
+# Prereleases are not included.
+#
+# $1 - Target variable. Set to an empty string when it is not known.
+# $2 - Package name.
+#
+# Returns nothing.
+bpm::registryNewest() {
+    local newestData newestPrefix newestResult newestVersions
+
+    newestResult=""
+    newestData=$(bpm::getUrl "${BPM_REGISTRY_URL:-https://raw.githubusercontent.com/bpm-rocks/registry/master}/packages/$2.ini" 2> /dev/null || :)
+
+    if [[ -n "$newestData" ]]; then
+        ini::prefix newestPrefix
+        ini::parse "$newestPrefix" "$newestData"
+        ini::get newestVersions "$newestPrefix" versions
+        bpm::highestVersion newestResult "*" ${newestVersions[@]+"${newestVersions[@]}"}
+        bpm::isVersion "$newestResult" || newestResult=""
+    fi
+
+    local "$1" && assign::value "$1" "$newestResult"
+}

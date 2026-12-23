@@ -73,8 +73,8 @@ unittest::case::lists-scripts() {
     local output
 
     output=$(bpm::run) || return 1
-    [[ "$output" == *"ARGS=printf \"[%s]\""* ]] || return 1
-    [[ "$output" == *"FAIL=false"* ]]
+    [[ "$output" == *"args=printf \"[%s]\""* ]] || return 1
+    [[ "$output" == *"fail=false"* ]]
 }
 
 unittest::case::no-ini() {
@@ -92,4 +92,40 @@ unittest::case::adds-module-folders-to-path() {
     output=$(bpm::run path) || return 1
     output=${output#*$'\n'}
     [[ "$output" == "$TEST_TMP/project dir/bpm-modules/.bin:$HOME/.bpm/.bin:"* ]]
+}
+
+unittest::case::lists-names-as-written-and-last-values() {
+    local output
+
+    bpmTest::write ../bpm.ini $'[Scripts]\nMixed-Case=echo one\nlower=x\nMixed-Case=echo two\n[empty]'
+    output=$(bpm::run) || return 1
+    [[ "${output#*$'\n\n'}" == $'Mixed-Case=echo two\nlower=x' ]]
+}
+
+unittest::case::lists-nothing-for-an-empty-section() {
+    local output
+
+    bpmTest::write ../bpm.ini $'[scripts]\n[package]\nname=x'
+    output=$(bpm::run) || return 1
+    [[ "$output" == "There are no scripts defined in "* ]]
+}
+
+unittest::case::repeated-script-uses-the-last-value() {
+    local output
+
+    bpmTest::write ../bpm.ini $'[scripts]\nx=echo one\nx=echo two\nX=echo three'
+    output=$(bpm::run x) || return 1
+    [[ "${output#*$'\n'}" == two ]] || return 1
+    output=$(bpm::run X) || return 1
+    [[ "${output#*$'\n'}" == three ]]
+}
+
+unittest::case::any-case-is-a-fallback() {
+    local output
+
+    bpmTest::write ../bpm.ini $'[SCRIPTS]\nTest=echo one\nTEST=echo two\n'
+    output=$(bpm::run Test) || return 1
+    [[ "${output#*$'\n'}" == one ]] || return 1
+    output=$(bpm::run test) || return 1
+    [[ "${output#*$'\n'}" == two ]]
 }

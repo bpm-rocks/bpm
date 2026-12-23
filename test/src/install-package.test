@@ -579,3 +579,14 @@ unittest::case::failure-messages-hide-url-secrets() {
     [[ "$output" == *"Unable to download sample-two from https://example.invalid/2.tgz"* ]] || return 1
     [[ "$output" != *secret* ]]
 }
+
+unittest::case::sections-without-keys() {
+    # ini 2.3.0 lists sections that have no keys.
+    makePackage source $'[package]\nname=source\ninclude=\n[dependencies]\n[install]\n[versions]'
+    bpm::installPackage "$PWD/modules" "$PWD/bin" source "$PWD/source" > /dev/null || return 1
+
+    # An empty [versions] in the registry is the same as none.
+    makeRegistry '[versions]' 1.0.0
+    bpm::installPackage "$PWD/modules" "$PWD/bin" sample "*" > /dev/null || return 1
+    grep -q '^version=1.0.0$' modules/sample/bpm.ini
+}

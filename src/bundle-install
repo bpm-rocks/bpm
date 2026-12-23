@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# Installs the `[dependencies]` of a project, and what they need, into a
+# modules folder. Used by `bpm::bundleUpdate` and `bpm::bundleOutdated`.
+#
+# $1 - The project's `bpm.ini` file.
+# $2 - Modules folder.
+#
+# Returns true (0) on success. Returns 1 when any package fails, after
+# trying the others.
+bpm::bundleInstall() {
+    local addDeps addIniPrefix addPkg addResult addVersion
+
+    bpm::bundleDependencies addDeps "$1" || return 1
+    ini::prefix addIniPrefix
+    ini::parse "$addIniPrefix" "$(cat "$1")"
+    addResult=0
+
+    for addPkg in ${addDeps[@]+"${addDeps[@]}"}; do
+        ini::get addVersion "$addIniPrefix" dependencies "$addPkg"
+        bpm::installPackage "$2" "$2/.bin" "$addPkg" "${addVersion:-*}" || addResult=1
+    done
+
+    return "$addResult"
+}

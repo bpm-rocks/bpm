@@ -97,15 +97,18 @@ The repository is installed like any other archive, so it needs a `bpm.ini` for 
 
 Runs a script from the `[scripts]` section of the closest `bpm.ini`, in the folder that has it, with `bpm-modules/.bin/` and `~/.bpm/.bin/` added to `PATH`. Arguments are added to the end of the command. Without `SCRIPT`, lists the scripts.
 
+When a script is listed more than once in `bpm.ini`, the last one is used. `SCRIPT` with the same capitalization is used first; if there is none, capitalization is ignored.
 
-`bpm bundle [--update] [--check] [-o FILE] SCRIPT`
---------------------------------------------------
+
+`bpm bundle [--check | --outdated | --update] [-o FILE] SCRIPT`
+---------------------------------------------------------------
 
 Writes `SCRIPT` with the libraries it uses built in, so it runs where bpm is not installed.
 
     mkdir -p dist                                   # The folder must exist
     bpm bundle -o dist/my-tool bin/my-tool          # Write the bundle
     bpm bundle --check -o dist/my-tool bin/my-tool  # In CI: fail if out of date
+    bpm bundle --outdated -o dist/my-tool bin/my-tool  # List newer libraries
 
 The folder of `-o FILE` must exist and be writable; `bpm bundle` does not make it, and stops with an error before doing anything else when it is missing.
 
@@ -117,6 +120,19 @@ The libraries are the `[dependencies]` of the closest `bpm.ini`, and theirs, as 
 4. The rest of `SCRIPT`.
 
 A line of `SCRIPT` that is only `bpm::include NAME` is replaced by NAME and the libraries it needs that are not in the bundle yet, so a script can choose where they go; lines that are only `. bpm` or `source bpm` are removed. Bundling the same files always gives the same bytes. `--update` installs the latest version in range of each dependency first. `-` as `SCRIPT` reads stdin.
+
+`--check` bundles again with exactly the packages in the header of `FILE` and compares, so a new release of a library never makes it fail. It downloads each archive from its URL into a temporary folder and verifies its SHA-256; it doesn't need `bpm install` and doesn't use the registry. It exits with 1 when:
+
+* the script, the project's own library or `FILE` changed, or this version of bpm bundles differently ("out of date");
+* a version in the header is not in the range in `bpm.ini`, or a dependency is not in the header;
+* an archive can't be downloaded, or its checksum is different;
+* the header was edited: names, versions, URLs and checksums must be as `bpm bundle` writes them, and URLs must be `https://` (or `file://`, for tests), without a password or query.
+
+A package that was installed from a folder or a local archive has no URL in the header. For those, `--check` uses the installed copy in `bpm-modules/`, so run `bpm install` first.
+
+`--outdated` lists what `--update` would change in `FILE`, one package per line on stdout, such as `string 3.0.0 -> 3.0.1`, and nothing when everything is up to date. It uses the registry and a temporary folder, and doesn't change the project. The exit status is 0 in both cases, and 1 only for errors, so a scheduled job can test whether there was output without failing. Newer releases outside of the range are mentioned on the same line, or on stderr for packages that are otherwise up to date. See bpm's own [weekly workflow](.github/workflows/outdated.yml), which keeps an issue up to date.
+
+`--check`, `--outdated` and `--update` can't be combined.
 
 `bpm bundle` refuses a library with top-level commands; see [Writing a library](#writing-a-library).
 

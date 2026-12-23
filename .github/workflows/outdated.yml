@@ -1,0 +1,38 @@
+name: Outdated libraries
+
+# Reports newer releases of the libraries that are bundled in bpm. CI does not
+# fail for those: "bpm bundle --check" uses the versions in bpm's header.
+on:
+  schedule:
+    - cron: "23 6 * * 1"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: outdated
+
+jobs:
+  report:
+    if: github.repository == 'bpm-rocks/bpm'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      # --outdated only needs a script to find bpm.ini, so an empty one from
+      # stdin is enough.
+      - name: List outdated libraries
+        run: |
+          ./bpm bundle --outdated -o bpm - < /dev/null > "$RUNNER_TEMP/outdated.txt"
+          cat "$RUNNER_TEMP/outdated.txt"
+
+      - name: Open, update or close the issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: util/outdated-issue "$RUNNER_TEMP/outdated.txt"

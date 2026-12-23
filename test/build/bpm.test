@@ -100,7 +100,7 @@ unittest::case::help-bundle() {
     local output
 
     output=$(runBuiltBpm help bundle 2>&1) || return 1
-    [[ "$output" == "bpm bundle [--update] [--check] [-o FILE] SCRIPT"* ]]
+    [[ "$output" == "bpm bundle [--check | --outdated | --update] [-o FILE] SCRIPT"* ]]
 }
 
 unittest::case::script-includes-its-own-project() {

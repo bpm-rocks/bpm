@@ -1,0 +1,167 @@
+#!/usr/bin/env bash
+# Reads the list of packages from the comment at the top of a bundle, which
+# `bpm::bundleHeader` wrote. A bundle can be changed by anybody who can
+# change the repository, so nothing in it is trusted: the header must have
+# exactly the lines that `bpm bundle` writes, right after the `#!` line, and
+# each value is checked before it is used. Nothing is evaluated.
+#
+# $1 - The bundle.
+#
+# Sets these arrays, which the caller must declare as local. They have one
+# element for each package, except the project's own ("this project").
+#
+# * `headerNames` - Package names, in lowercase, each once.
+# * `headerVersions` - A version, or an empty string for "(no version)".
+# * `headerUrls` - The archive's URL. `https://`, or `file://` for tests,
+#   without a user name, password, query or characters that are special to
+#   curl. Empty when the package was not installed from a URL.
+# * `headerShas` - SHA-256 of the archive. Empty when the URL is empty.
+#
+# Returns true (0) on success, 1 with an error message otherwise. Messages
+# have line numbers instead of the text, except for checked values.
+# The arrays are the caller's.
+# shellcheck disable=SC2034
+bpm::bundleReadHeader() {
+    local alnum=ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789 readLine readName readNum readPart readPublic readUrl readVersion
+
+    headerNames=()
+    headerVersions=()
+    headerUrls=()
+    headerShas=()
+    readNum=0
+    readPart=first
+
+    while [[ "$readPart" != "done" ]] && IFS= read -r readLine; do
+        readNum=$((readNum + 1))
+
+        case "$readPart:$readLine" in
+            "first:#!"*)
+                [[ "$readNum" -eq 1 ]] || break
+                ;;
+
+            'first:# Bundled with "bpm bundle". Change the original script and bundle it')
+                readPart=second
+                ;;
+
+            "second:# again instead of editing this file.")
+                readPart=third
+                ;;
+
+            "third:#")
+                readPart=list
+                ;;
+
+            "list:# No packages are bundled.")
+                readPart=end
+                ;;
+
+            "list:# Bundled packages, in load order:")
+                readPart=separator
+                ;;
+
+            "separator:#" | "next:#")
+                readPart=name
+                ;;
+
+            "end:" | "next:")
+                readPart="done"
+                ;;
+
+            "name:#   "*" "*)
+                readLine=${readLine#"#   "}
+                readName=${readLine%% *}
+                readVersion=${readLine#* }
+
+                # bpm::include and bpm bundle only use these characters.
+                if ! bpm::isPackageName "$readName" || [[ "$readName" == *[ABCDEFGHIJKLMNOPQRSTUVWXYZ.]* ]]; then
+                    log::error "$1:$readNum: invalid package name in the header."
+
+                    return 1
+                fi
+
+                if array::contains "$readName" ${headerNames[@]+"${headerNames[@]}"}; then
+                    log::error "$1:$readNum: $readName is in the header more than once."
+
+                    return 1
+                fi
+
+                if [[ "$readVersion" == "(no version)" ]]; then
+                    readVersion=""
+                elif ! bpm::isVersion "$readVersion"; then
+                    log::error "$1:$readNum: invalid version of $readName in the header."
+
+                    return 1
+                fi
+
+                readPart="source"
+                ;;
+
+            "source:#     source: this project")
+                readPart=next
+                ;;
+
+            "source:#     source: "?*)
+                readUrl=${readLine#"#     source: "}
+
+                if [[ "$readUrl" == *://* ]]; then
+                    bpm::publicUrl readPublic "$readUrl"
+
+                    if [[ "$readUrl" != https://["$alnum"]* && "$readUrl" != file:///* ]]; then
+                        log::error "$1:$readNum: the URL of $readName must start with https://. Install it from an https:// URL and bundle again."
+
+                        return 1
+                    fi
+
+                    if [[ "$readUrl" != "$readPublic" || "$readUrl" == *[!"$alnum"/:._~%+,=@-]* ]]; then
+                        log::error "$1:$readNum: the URL of $readName has a user name, a password, a query or characters that are not allowed: ${readPublic//[![:print:]]/?}"
+
+                        return 1
+                    fi
+                else
+                    # A folder, a local archive or unknown.
+                    readUrl=""
+                fi
+
+                readPart=sha256
+                ;;
+
+            "sha256:#     sha256: "*)
+                readLine=${readLine#"#     sha256: "}
+
+                if [[ -z "$readUrl" ]]; then
+                    readLine=""
+                elif [[ "$readLine" == unknown ]]; then
+                    log::error "$1:$readNum: the header has no sha256 of $readName, so its archive can not be verified. Install it on a system with sha256sum, shasum or openssl and bundle again."
+
+                    return 1
+                elif [[ "${#readLine}" -ne 64 || "$readLine" == *[!0123456789abcdef]* ]]; then
+                    log::error "$1:$readNum: invalid sha256 of $readName in the header."
+
+                    return 1
+                fi
+
+                headerNames[${#headerNames[@]}]=$readName
+                headerVersions[${#headerVersions[@]}]=$readVersion
+                headerUrls[${#headerUrls[@]}]=$readUrl
+                headerShas[${#headerShas[@]}]=$readLine
+                readPart=next
+                ;;
+
+            *)
+                break
+                ;;
+        esac
+    done < "$1"
+
+    if [[ "$readPart" == first ]]; then
+        log::error "$1 does not start with the header that bpm bundle writes. Bundle it again without --check."
+
+        return 1
+    fi
+
+    if [[ "$readPart" != "done" ]]; then
+        log::error "$1:$readNum: the header is not as bpm bundle writes it. Bundle it again without --check."
+
+        return 1
+    fi
+}

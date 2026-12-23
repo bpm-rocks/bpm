@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# Determines if a string is one version, such as `1.2.3`, `v1.2.3` or
+# `2.0.0-rc.1+5`. Versions only have letters, numbers, `.`, `+` and `-`, so
+# they are safe in messages.
+#
+# $1 - String to check.
+#
+# Returns true (0) for a version, 1 otherwise.
+bpm::isVersion() {
+    # Only the status of semver::compare is needed.
+    # shellcheck disable=SC2034
+    local alnum=ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789 compared
+
+    [[ -n "${1-}" && "$1" != *[!"$alnum".+-]* ]] || return 1
+    semver::compare compared "$1" 0.0.0 2> /dev/null
+}

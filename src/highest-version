@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+# Finds the highest version in a range.
+#
+# $1 - Target variable. Set to an empty string when no version is in range.
+# $2 - Version range, such as `*` or `^2.0.0`.
+# $@ - Versions. Invalid ones are skipped.
+#
+# Returns nothing.
+bpm::highestVersion() {
+    local highCompared highRange highResult highTarget highVersion
+
+    highTarget=$1
+    highRange=$2
+    highResult=""
+    shift 2
+
+    for highVersion in "$@"; do
+        if semver::satisfies "$highVersion" "$highRange" 2> /dev/null; then
+            semver::compare highCompared "$highVersion" "${highResult:-0.0.0-0}"
+
+            if [[ "$highCompared" == 1 ]]; then
+                highResult=$highVersion
+            fi
+        fi
+    done
+
+    local "$highTarget" && assign::value "$highTarget" "$highResult"
+}

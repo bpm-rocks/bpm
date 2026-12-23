@@ -15,10 +15,9 @@
 #
 # Returns true (0) on success, 1 on any failure.
 bpm::bundleUpdate() {
-    local updateBackup updateDeps updateIniPrefix updateOld updatePkg updateResult updateVersion
+    local updateBackup updateOld updatePkg
 
     bpm::bundleResolve updateOld "$1" "$2" missing-ok || return 1
-    bpm::bundleDependencies updateDeps "$1" || return 1
     updateBackup="$2/.bpm-update.$$"
 
     if [[ -e "$updateBackup" || -L "$updateBackup" ]]; then
@@ -38,16 +37,7 @@ bpm::bundleUpdate() {
         fi
     done
 
-    ini::prefix updateIniPrefix
-    ini::parse "$updateIniPrefix" "$(cat "$1")"
-    updateResult=0
-
-    for updatePkg in ${updateDeps[@]+"${updateDeps[@]}"}; do
-        ini::get updateVersion "$updateIniPrefix" dependencies "$updatePkg"
-        bpm::installPackage "$2" "$2/.bin" "$updatePkg" "${updateVersion:-*}" >&2 || updateResult=1
-    done
-
-    if [[ "$updateResult" -ne 0 ]]; then
+    if ! bpm::bundleInstall "$1" "$2" >&2; then
         log::error "Update failed. Restoring the previously installed packages."
 
         for updatePkg in ${updateOld[@]+"${updateOld[@]}"}; do

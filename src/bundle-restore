@@ -1,0 +1,76 @@
+#!/usr/bin/env bash
+# Puts the packages that a bundle was made with into a new modules folder,
+# for `bpm bundle --check`: exactly the archives in the bundle's header,
+# whatever is installed or in the registry now.
+#
+# $1 - The new modules folder. It must exist and be empty.
+# $2 - The project's modules folder.
+#
+# Uses the arrays from `bpm::bundleReadHeader`.
+#
+# An archive is only expanded when its SHA-256 is the one in the header. A
+# package that was not installed from a URL (a folder, a local archive, or
+# installed before bpm 1.2.0) can not be downloaded. The installed one is
+# used instead, with a link.
+#
+# Returns true (0) on success, 1 with an error message on any failure.
+# The header* arrays are the caller's.
+# shellcheck disable=SC2154
+bpm::bundleRestore() {
+    local restoreDir restoreIndex restoreName restorePublic restoreSha restoreUrl
+
+    restoreIndex=0
+
+    while [[ "$restoreIndex" -lt "${#headerNames[@]}" ]]; do
+        restoreName=${headerNames[restoreIndex]}
+        restoreUrl=${headerUrls[restoreIndex]}
+        restoreDir="${1:?}/${restoreName:?}"
+
+        if [[ -z "$restoreUrl" ]]; then
+            if [[ ! -d "$2/$restoreName" ]]; then
+                log::error "$restoreName was not bundled from a URL, so --check needs the installed package, but it is not in $2. Run 'bpm install' first."
+
+                return 1
+            fi
+
+            log::debug "Using the installed $restoreName"
+            ln -s "$2/$restoreName" "$restoreDir" || return 1
+        else
+            bpm::publicUrl restorePublic "$restoreUrl"
+            log::debug "Downloading: $restorePublic"
+            mkdir "$restoreDir" || return 1
+
+            # Only read regular files, not devices or pipes.
+            if [[ "$restoreUrl" == file://* && ! -f "${restoreUrl#file://}" ]] || ! bpm::getUrl "$restoreUrl" > "$restoreDir/.bpm-archive"; then
+                log::error "Unable to download $restoreName ${headerVersions[restoreIndex]} from $restorePublic, so the bundle can not be checked."
+
+                return 1
+            fi
+
+            if ! restoreSha=$(bpm::sha256 "$restoreDir/.bpm-archive"); then
+                log::error "Unable to compute the SHA-256 of $restoreName. Install sha256sum, shasum or openssl."
+
+                return 1
+            fi
+
+            if [[ "$restoreSha" != "${headerShas[restoreIndex]}" ]]; then
+                log::error "Checksum mismatch for $restoreName ${headerVersions[restoreIndex]} from $restorePublic"
+                log::error "The bundle's header has sha256 ${headerShas[restoreIndex]}, but the archive has $restoreSha. The archive or the header was changed."
+
+                return 1
+            fi
+
+            if ! bpm::expandArchive "$restoreDir" ".bpm-archive"; then
+                log::error "Unable to expand the archive of $restoreName from $restorePublic"
+
+                return 1
+            fi
+
+            rm "${restoreDir:?}/.bpm-archive" || return 1
+            bpm::fixPackageNesting "$restoreDir" || return 1
+            bpm::writeSourceRecord "$restoreDir" "" "$restoreUrl" "$restoreSha" || return 1
+        fi
+
+        restoreIndex=$((restoreIndex + 1))
+    done
+}

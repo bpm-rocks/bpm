@@ -23,6 +23,10 @@ unittest::setup() {
 
     for lib in array assign ini is strict string; do
         cp -R "$MODULES/$lib" "$PROJECT/bpm-modules/$lib"
+
+        # --check downloads the archives in the header. Use local ones.
+        tar czf "$TEST_TMP/$lib.tar.gz" -C "$PROJECT/bpm-modules" "$lib"
+        printf 'url=file://%s\nsha256=%s\n' "$TEST_TMP/$lib.tar.gz" "$(checksum "$TEST_TMP/$lib.tar.gz")" > "$PROJECT/bpm-modules/$lib/.bpm-source"
     done
 
     printf '%s\n' '[dependencies]' 'string=*' 'ini=*' '' '[devDependencies]' 'unittest=*' > "$PROJECT/bpm.ini"
@@ -52,6 +56,15 @@ bpm::include() {
 }
 FAKE
     chmod 755 "$TEST_TMP/fake/bpm"
+}
+
+# Writes the SHA-256 of a file to stdout. macOS has shasum.
+checksum() {
+    if hash sha256sum 2> /dev/null; then
+        sha256sum < "$1" | cut -d ' ' -f 1
+    else
+        shasum -a 256 < "$1" | cut -d ' ' -f 1
+    fi
 }
 
 unittest::teardown() {
@@ -128,6 +141,7 @@ unittest::case::bundle-lists-packages() {
 
 unittest::case::bundle-check() {
     runBuiltBpm bundle -o "$PROJECT/tool.bundled" "$PROJECT/bin/tool" || return 1
+    mv "$PROJECT/bpm-modules" "$PROJECT/not-installed"
     runBuiltBpm bundle --check -o "$PROJECT/tool.bundled" "$PROJECT/bin/tool" || return 1
     echo "# changed" >> "$PROJECT/bin/tool"
     runBuiltBpm bundle --check -o "$PROJECT/tool.bundled" "$PROJECT/bin/tool" 2> /dev/null && return 1

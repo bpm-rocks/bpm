@@ -1,0 +1,48 @@
+#!/usr/bin/env bash
+# Keeps one GitHub issue about outdated libraries in `bpm`. Used by
+# .github/workflows/outdated.yml.
+#
+#     util/outdated-issue FILE
+#
+# FILE has the output of `bpm bundle --outdated`. When it has lines, the issue
+# is opened, or its text is updated when it is already open. When it is empty,
+# an open issue is closed. Only issues that this workflow opened are
+# changed: made by github-actions[bot] with the same title.
+#
+# Needs `gh`, with GH_TOKEN and GH_REPO set. The issue's text is passed as a
+# file, never as part of a command.
+
+set -eu
+
+title="Bundled libraries are outdated"
+list=$1
+number=$(gh api "repos/$GH_REPO/issues?state=open&creator=github-actions%5Bbot%5D&per_page=100" --jq "[.[] | select(.title == \"$title\" and .pull_request == null)][0].number // empty")
+
+if [[ "$number" == *[!0123456789]* ]]; then
+    echo "Unexpected issue number" >&2
+    exit 1
+fi
+
+if [[ ! -s "$list" ]]; then
+    if [[ -n "$number" ]]; then
+        gh issue close "$number" --comment "All bundled libraries are up to date."
+    else
+        echo "Nothing is outdated."
+    fi
+
+    exit 0
+fi
+
+{
+    echo "Newer releases of libraries in \`bpm\` are in the ranges of \`bpm.ini\`:"
+    echo ""
+    sed 's/^/    /' "$list"
+    echo ""
+    echo "To update, run \`util/build --update\`, test and commit \`bpm\`. This issue is updated every week and closed when nothing is outdated."
+} > "$list.body"
+
+if [[ -n "$number" ]]; then
+    gh issue edit "$number" --body-file "$list.body"
+else
+    gh issue create --title "$title" --body-file "$list.body"
+fi

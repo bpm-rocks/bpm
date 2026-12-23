@@ -4,7 +4,7 @@
 # Returns nothing.
 bpm::help::bundle() {
     cat <<'EOF_HELP'
-bpm bundle [--update] [--check] [-o FILE] SCRIPT
+bpm bundle [--check | --outdated | --update] [-o FILE] SCRIPT
 
 Writes SCRIPT with all of the libraries it uses built in. The result runs
 without bpm, and never loads another bpm that may be in PATH.
@@ -42,9 +42,19 @@ Options:
                 replaced only when the bundle was made without errors, and
                 it is made executable. FILE's folder must exist and be
                 writable; it is not made.
-    --check     Do not write anything. Make the bundle and compare it with
-                FILE from -o. Exits with 1 and shows the differences when
-                FILE is missing or different. Use this in CI.
+    --check     Do not write anything. Make the bundle with the packages in
+                the header of FILE from -o, and compare it with FILE. The
+                archives are downloaded and their SHA-256 is verified;
+                'bpm install' is not needed, except for packages that came
+                from a local folder or archive. Exits with 1 when FILE is
+                missing or different, an archive changed or can not be
+                downloaded, or a version is not in the range in bpm.ini.
+                New releases do not matter. Use this in CI.
+    --outdated  Do not write anything. List the packages in FILE from -o
+                that --update would change, one per line on stdout, and
+                nothing when all are up to date. Exits with 0 in both
+                cases, and with 1 only for errors. Newer releases that are
+                not in range are mentioned too.
     --update    Install the latest version of each dependency first, the
                 way 'bpm install' does, then bundle.
 
@@ -53,6 +63,7 @@ Examples:
     mkdir -p dist
     bpm bundle -o dist/my-tool my-tool
     bpm bundle --check -o dist/my-tool my-tool
+    bpm bundle --outdated -o dist/my-tool my-tool
     bpm bundle --update -o dist/my-tool my-tool
 EOF_HELP
 }

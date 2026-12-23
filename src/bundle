@@ -10,15 +10,25 @@
 # `bpm-modules` folder next to it. A script in the project may also include
 # the project's own library; see `bpm::bundleOwnName`.
 #
-# Returns true (0) on success. Returns 1 on errors and when `--check` finds
-# that the output file is not up to date.
+# `--check` does not use the installed packages or the registry. It downloads
+# the archives in the output file's header (see `bpm::bundleRestore`), bundles
+# with those and compares, so new releases never make it fail.
+# `--outdated` reports them instead (see `bpm::bundleOutdated`).
+#
+# Returns true (0) on success, also when `--outdated` lists packages. Returns
+# 1 on errors and when `--check` finds that the output file is not up to
+# date.
 bpm::bundle() {
-    # bundleOwnName is used by bpm::bundlePackageDir.
+    # bundleOwnDir and bundleOwnName are used by bpm::bundlePackageDir,
+    # bundleCheckFile by bpm::bundleVisit, and header* are set by
+    # bpm::bundleReadHeader.
     # shellcheck disable=SC2034
-    local bundleCheck bundleDir bundleEntry bundleIni bundleMode bundleModules bundleOutput bundleOwnName bundlePkgs bundleStatus bundleTemp bundleTempEntry bundleUpdate
+    local bundleCheck bundleCheckFile bundleDir bundleEntry bundleIni bundleMode bundleModules bundleOutdated bundleOutput bundleOwnDir bundleOwnName bundlePkgs bundleStatus bundleTemp bundleTempEntry bundleTempModules bundleUpdate headerNames headerShas headerUrls headerVersions
 
     bundleCheck=false
+    bundleCheckFile=""
     bundleEntry=""
+    bundleOutdated=false
     bundleOutput=""
     bundleUpdate=false
 
@@ -26,6 +36,10 @@ bpm::bundle() {
         case "$1" in
             --check)
                 bundleCheck=true
+                ;;
+
+            --outdated)
+                bundleOutdated=true
                 ;;
 
             --update)
@@ -70,17 +84,41 @@ bpm::bundle() {
 
     bundleEntry=$1
 
+    case "$bundleCheck $bundleOutdated $bundleUpdate" in
+        *true*true*)
+            log::error "Use only one of --check, --outdated and --update."
+
+            return 1
+            ;;
+    esac
+
     if $bundleCheck && [[ -z "$bundleOutput" ]]; then
         log::error "--check needs the bundle to compare with: -o FILE"
 
         return 1
     fi
 
+    if $bundleOutdated && [[ -z "$bundleOutput" ]]; then
+        log::error "--outdated needs the bundle to look at: -o FILE"
+
+        return 1
+    fi
+
+    if $bundleCheck || $bundleOutdated; then
+        if [[ ! -f "$bundleOutput" ]]; then
+            log::error "$bundleOutput does not exist. Run 'bpm bundle' without --check or --outdated to make it."
+
+            return 1
+        fi
+
+        bpm::bundleReadHeader "$bundleOutput" || return 1
+    fi
+
     # The bundle is written next to the output file and renamed into place,
     # so its folder must exist and be writable. Check before doing any
     # work. The folder is never made: a mistyped path should not leave
     # new folders behind.
-    if [[ -n "$bundleOutput" ]] && ! $bundleCheck; then
+    if [[ -n "$bundleOutput" ]] && ! $bundleCheck && ! $bundleOutdated; then
         bpm::bundleDirname bundleDir "$bundleOutput"
 
         if [[ ! -e "$bundleDir" ]]; then
@@ -126,8 +164,16 @@ bpm::bundle() {
         return 1
     fi
 
-    bundleModules="${bundleIni%/*}/bpm-modules"
     log::debug "Bundle is using INI: $bundleIni"
+
+    if $bundleOutdated; then
+        bpm::bundleOutdated "$bundleIni"
+
+        return "$?"
+    fi
+
+    bundleOwnDir=${bundleIni%/*}
+    bundleModules="$bundleOwnDir/bpm-modules"
     bundleTempEntry=""
 
     if [[ "$bundleEntry" == "-" ]]; then
@@ -136,12 +182,27 @@ bpm::bundle() {
         bundleEntry=$bundleTempEntry
     fi
 
-    # bpm::bundlePackageDir uses bundleOwnName.
     bundleStatus=0
     bpm::bundleOwnName bundleOwnName "$bundleIni" "$bundleDir" "$bundleEntry" || bundleStatus=1
 
     if [[ "$bundleStatus" -eq 0 ]] && $bundleUpdate; then
         bpm::bundleUpdate "$bundleIni" "$bundleModules" || bundleStatus=1
+    fi
+
+    # For --check, use the packages in the bundle's header.
+    bundleTempModules=""
+
+    if [[ "$bundleStatus" -eq 0 ]] && $bundleCheck; then
+        # shellcheck disable=SC2034
+        bundleCheckFile=$bundleOutput
+
+        if ! bpm::bundleCheckRanges "$bundleOutput" "$bundleIni" ||
+            ! bundleTempModules=$(mktemp -d "${TMPDIR:-/tmp}/bpm-bundle-modules.XXXXXX") ||
+            ! bpm::bundleRestore "$bundleTempModules" "$bundleModules"; then
+            bundleStatus=1
+        fi
+
+        bundleModules=$bundleTempModules
     fi
 
     if [[ "$bundleStatus" -eq 0 ]]; then
@@ -169,6 +230,10 @@ bpm::bundle() {
         rm -f "$bundleTempEntry"
     fi
 
+    if [[ -n "$bundleTempModules" ]]; then
+        rm -rf "${bundleTempModules:?}"
+    fi
+
     if [[ "$bundleStatus" -ne 0 ]]; then
         [[ -z "$bundleTemp" ]] || rm -f "$bundleTemp"
 
@@ -176,11 +241,8 @@ bpm::bundle() {
     fi
 
     if $bundleCheck; then
-        if [[ ! -f "$bundleOutput" ]]; then
-            log::error "$bundleOutput does not exist. Run 'bpm bundle' without --check to make it."
-            bundleStatus=1
-        elif ! cmp -s "$bundleOutput" "$bundleTemp"; then
-            log::error "$bundleOutput is out of date. Bundle it again without --check. Differences:"
+        if ! cmp -s "$bundleOutput" "$bundleTemp"; then
+            log::error "$bundleOutput is out of date or was changed: bundling with the packages in its header gives a different file. Bundle it again without --check. Differences:"
             bpm::bundleDiff "$bundleOutput" "$bundleTemp" >&2
             bundleStatus=1
         fi

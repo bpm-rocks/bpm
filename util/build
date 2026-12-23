@@ -5,6 +5,7 @@
 #
 #     util/build                # Write ./bpm
 #     util/build --check        # Fail if ./bpm is not up to date
+#     util/build --outdated     # List newer releases of the libraries
 #     util/build --update       # Install the latest libraries, then build
 #
 # The arguments are passed to `bpm bundle`. The libraries in `[dependencies]`
