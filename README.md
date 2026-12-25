@@ -58,7 +58,9 @@ A value is a range when it has no `/`, does not start with `.` and is a valid ra
 
 `bpm install` exits 1 if any package or dependency fails, after trying all of them and naming each failure on stderr; a failed package is removed, so running it again retries it. `bpm install PACKAGE` never changes `bpm.ini`. (Before 2.1.2 only the last package counted.)
 
-An installed package is not replaced. When it is outside the requested range, `bpm install` warns; remove its folder and install again to change it. bpm refuses a package whose `bpm=` range does not include this bpm, and warns about a package without `bpm.ini`, because `bpm::include` can not load it.
+An installed package is not replaced. When it is outside the requested range, `bpm install` warns; remove its folder and install again to change it. bpm refuses a package whose `bpm=` range does not include this bpm, and warns about a package without `bpm.ini`, because `bpm::include` can not load it and its programs are not installed.
+
+A package from the registry doesn't need its own `bpm.ini` (since bpm 2.4.0): the registry can say what to load and which programs to install, see [Packages without `bpm.ini`](#packages-without-bpmini).
 
 Programs listed in a package's `[install]` section, as `NAME=FILE`, get a small wrapper named NAME in the program folder (`bpm-modules/.bin/`, `~/.bpm/.bin/` or `/usr/bin/`). Running the wrapper runs FILE; sourcing it sources FILE. An existing file that bpm did not make is never replaced.
 
@@ -223,6 +225,27 @@ The [registry] lists each package in `packages/NAME.ini`. bpm installs the highe
     2.0.0=https://github.com/bpm-rocks/is/archive/refs/tags/2.0.0.tar.gz
 
 bpm does not read `readmeUrl`: it is the README's Markdown source, with `{version}` for the version, which [the website](https://bpm-rocks.github.io/packages/) shows on the package's page. The [registry README][registry] describes every field. `downloadUrl` in the `[NAME]` section is optional and the registry's packages leave it out: only a package without `[versions]` needs it, and then bpm installs it for any range, and warns when the range is not `*`. As in npm, prereleases (`2.0.0-rc.1`) only match ranges that name a prerelease of the same version. The version that was picked is recorded in the package's `.bpm-source` file. Set `BPM_REGISTRY_URL` to use another registry, such as a `file://` folder for tests.
+
+### Packages without `bpm.ini`
+
+Many projects have no `bpm.ini`. Since bpm 2.4.0 their file in the registry can have the parts that `bpm install` needs: `include=FILE` in the `[NAME]` section and an `[install]` section, both as in `bpm.ini`.
+
+    [sample]
+    type=library,command
+    description=A sample package that has no bpm.ini.
+    license=MIT
+    projectUrl=https://github.com/you/sample
+    include=lib/sample.sh
+
+    [versions]
+    1.0.0=https://github.com/you/sample/archive/refs/tags/1.0.0.tar.gz
+
+    [install]
+    sample=bin/sample
+
+When the downloaded archive has no `bpm.ini`, bpm writes one from this into the installed package, with its name and version. `bpm::include`, `bpm bundle` and the rest then work as for any other package, and the files are checked in the same way: they must exist and stay inside the package. An archive's own `bpm.ini` always wins; nothing from the registry is added to it. The information is for every version in the file, and only for packages installed from the registry by version range, not from a folder, a URL or `github:`.
+
+Older versions of bpm ignore this information and install the package's files with a warning. After upgrading bpm, remove the package's folder and install it again to get its programs.
 
 
 Writing a library

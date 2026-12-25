@@ -25,6 +25,8 @@ Here's a short example that shows several features. Each INI file section is exp
     [install]
     sample=sample
 
+A package without this file can be installed too. When it comes from the registry, its `include` and `[install]` can be in the registry's file instead (bpm 2.4.0 and newer); see [Packages without `bpm.ini`](../README.md#packages-without-bpmini).
+
 Section names and keys are not case sensitive, thus `[devDependencies]` is the same as `[DEVDEPENDENCIES]` and `name=sample-package` is the same as `NAME=sample-package`. The values are case sensitive.
 
 
