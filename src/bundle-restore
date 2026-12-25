@@ -19,6 +19,9 @@
 # another package needs a different version, `bpm install` only warns, so
 # that is not an error here.
 #
+# A package without `bpm.ini` gets the one that `bpm install` makes from the
+# registry, see `bpm::writeRegistryIni`.
+#
 # For packages from a folder or a local archive the installed one is used,
 # with a link.
 #
@@ -26,7 +29,7 @@
 # The header* arrays are the caller's.
 # shellcheck disable=SC2154
 bpm::bundleRestore() {
-    local restoreDep restoreDeps restoreIndex restoreIniPrefix restoreSpec restoreUrl restoreVersion
+    local restoreDep restoreDeps restoreIndex restoreIniPrefix restoreRegistry restoreSpec restoreUrl restoreVersion
 
     bpm::bundleDependencies restoreDeps "$3" || return 1
     [[ "${#restoreDeps[@]}" -gt 0 ]] || return 0
@@ -55,7 +58,8 @@ bpm::bundleRestore() {
         ini::get restoreSpec "$restoreIniPrefix" dependencies "$restoreDep"
         restoreUrl=${headerUrls[restoreIndex]}
         restoreVersion=${headerVersions[restoreIndex]}
-        bpm::bundleCheckSource "$bundleCheckFile" "${4:-bpm.ini}" "$restoreDep" "$restoreSpec" "$restoreUrl" "$restoreVersion" || return 1
+        restoreRegistry=""
+        bpm::bundleCheckSource "$bundleCheckFile" "${4:-bpm.ini}" "$restoreDep" "$restoreSpec" "$restoreUrl" "$restoreVersion" restoreRegistry || return 1
 
         if [[ -e "$1/$restoreDep" ]]; then
             continue
@@ -63,6 +67,10 @@ bpm::bundleRestore() {
 
         if [[ -n "$restoreUrl" ]]; then
             bpm::bundleFetch "$1/$restoreDep" "$restoreDep $restoreVersion" "$restoreUrl" "${headerShas[restoreIndex]}" || return 1
+
+            if [[ -n "$restoreRegistry" ]]; then
+                bpm::writeRegistryIni "$1/$restoreDep" "$restoreDep" "$restoreVersion" "$restoreRegistry" || return 1
+            fi
         elif [[ -d "$2/$restoreDep" ]]; then
             log::debug "Using the installed $restoreDep"
             ln -s "$2/$restoreDep" "$1/$restoreDep" || return 1

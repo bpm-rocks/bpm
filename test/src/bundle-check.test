@@ -414,6 +414,49 @@ downloadUrl=file://$TEST_TMP/registry/b-1.0.0.tar.gz"
     checkFails "but the registry has it at file:///x"
 }
 
+# Makes a library without bpm.ini that a 1.1.0 needs, with its information in
+# the registry, and bundles with it.
+bundleWithoutIni() {
+    # shellcheck disable=SC2016
+    bpmTest::write "$TEST_TMP/build/plain-1.0.0/lib.sh" 'LOADED="${LOADED-}plain "'
+    makeArchive plain-1.0.0
+    bpmTest::write "$TEST_TMP/registry/packages/plain.ini" "[plain]
+include=lib.sh
+[versions]
+1.0.0=file://$TEST_TMP/registry/plain-1.0.0.tar.gz"
+    makeRelease a 1.1.0 'plain=^1.0.0'
+    bpm bundle --update -o out script > /dev/null 2>&1 || return 1
+    mv bpm-modules "$TEST_TMP/plain-installed"
+}
+
+unittest::case::check-package-with-registry-info() {
+    bundleWithoutIni || return 1
+    [[ "$(bash out)" == "plain a-1.1.0 " ]] || return 1
+    grep -q '^#   plain 1.0.0$' out || return 1
+    bpm bundle --check -o out script || return 1
+    [[ -z "$(bpm bundle --outdated -o out script 2>&1)" ]] || return 1
+
+    # The bundle has the file that the registry named when it was made.
+    sed 's/lib.sh/other.sh/' "$TEST_TMP/registry/packages/plain.ini" > ini
+    mv ini "$TEST_TMP/registry/packages/plain.ini"
+    checkFails "Library plain wants to include other.sh but file does not exist"
+}
+
+unittest::case::check-registry-info-can-not-leave-the-package() {
+    bundleWithoutIni || return 1
+    sed 's,lib.sh,../../../secret,' "$TEST_TMP/registry/packages/plain.ini" > ini
+    mv ini "$TEST_TMP/registry/packages/plain.ini"
+    checkFails "Library plain wants to include ../../../secret but it is outside of the package"
+}
+
+unittest::case::check-registry-info-loses-to-the-packages-bpm-ini() {
+    # b has its own bpm.ini, so what the registry says does not matter.
+    echo $'[b]\ninclude=no-such-file' > ini
+    cat "$TEST_TMP/registry/packages/b.ini" >> ini
+    mv ini "$TEST_TMP/registry/packages/b.ini"
+    bpm bundle --check -o out script
+}
+
 unittest::case::check-planted-package-without-url() {
     # bpm-modules could be part of the pull request.
     mv "$TEST_TMP/not-installed" bpm-modules

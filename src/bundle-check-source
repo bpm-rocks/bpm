@@ -9,6 +9,8 @@
 # $4 - Version specifier from the `bpm.ini` that needs the package.
 # $5 - The URL in the header. Empty when there is none.
 # $6 - The version in the header. Empty when there is none.
+# $7 - Target variable for the INI prefix of the package's parsed registry
+#      file. Only set for a package from the registry.
 #
 # * Version range: the version must be in the range, and the URL must be the
 #   registry's URL for that version. The registry is only asked about this
@@ -117,4 +119,6 @@ bpm::bundleCheckSource() {
 
         return 1
     fi
+
+    local "$7" && assign::value "$7" "$sourcePrefix"
 }

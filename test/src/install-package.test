@@ -468,6 +468,192 @@ unittest::case::package-without-bpm-ini-warns() {
     [[ -f modules/sample/libsample ]]
 }
 
+# Packages without bpm.ini: the registry has the information.
+
+# Makes a local registry with version 1.2.0 of "tool", whose archive has no
+# bpm.ini. Change the package in "build/tool-1.2.0" first when needed.
+#
+# $1 - Lines for the [tool] section.
+# $2 - Lines after the [versions] section.
+makeToolRegistry() {
+    mkdir -p registry
+    bpmTest::write build/tool-1.2.0/lib/tool.sh "TOOL_LOADED=true"
+    bpmTest::write build/tool-1.2.0/bin/run.sh $'#!/usr/bin/env bash\necho "tool ran: $*"'
+    chmod 755 build/tool-1.2.0/bin/run.sh
+    tar czf registry/tool-1.2.0.tar.gz -C build tool-1.2.0
+    bpmTest::write registry/packages/tool.ini "[tool]
+type=library,command
+$1
+
+[versions]
+1.2.0=file://$PWD/registry/tool-1.2.0.tar.gz
+
+$2"
+    export BPM_REGISTRY_URL="file://$PWD/registry"
+}
+
+# Installs "tool" from the registry, which must fail and leave nothing.
+#
+# $1 - Text that the message must have.
+toolFails() {
+    local output
+
+    output=$(bpm::installPackage "$PWD/modules" "$PWD/modules/.bin" tool "*" 2>&1) && return 1
+
+    if [[ "$output" != *"$1"* || "$output" != *"Could not install tool"* ]]; then
+        echo "Output: $output"
+
+        return 1
+    fi
+
+    [[ ! -e modules/tool && ! -e modules/.include/tool ]] || return 1
+    [[ -z "$(ls modules/.bin 2> /dev/null)" ]]
+}
+
+unittest::case::registry-info-installs-library-and-program() {
+    local output
+
+    makeToolRegistry "include=lib/tool.sh" $'[install]\nMy-Tool = bin/run.sh\nother=bin/run.sh'
+    output=$(bpm::installPackage "$PWD/modules" "$PWD/modules/.bin" tool "^1.0.0" 2>&1) || return 1
+    [[ "$output" == "Installing tool" ]] || return 1
+    [[ "$(tail -n +3 modules/tool/bpm.ini)" == $'[package]\nname=tool\nversion=1.2.0\ninclude=lib/tool.sh\n\n[install]\nmy-tool=bin/run.sh\nother=bin/run.sh' ]] || return 1
+    [[ "$(modules/.bin/my-tool a "b c")" == "tool ran: a b c" ]] || return 1
+    [[ "$(modules/.bin/other)" == "tool ran: " ]] || return 1
+
+    # Load it the way a script does.
+    mv modules bpm-modules
+    TOOL_LOADED=false
+    bpm::includeFrom "$PWD" tool || return 1
+    $TOOL_LOADED || return 1
+
+    # The version is known, so a different range gives the usual warning.
+    output=$(bpm::installPackage "$PWD/bpm-modules" "$PWD/bpm-modules/.bin" tool "^2.0.0" 2>&1) || return 1
+    [[ "$output" == *"tool 1.2.0 is already installed and is not in the range ^2.0.0"* ]]
+}
+
+unittest::case::registry-info-only-programs-or-only-include() {
+    makeToolRegistry "" $'[install]\ntool=bin/run.sh'
+    bpm::installPackage "$PWD/modules" "$PWD/modules/.bin" tool "*" > /dev/null 2>&1 || return 1
+    [[ -x modules/.bin/tool && ! -e modules/.include/tool ]] || return 1
+    rm -r modules
+    makeToolRegistry "include=lib/tool.sh" ""
+    bpm::installPackage "$PWD/modules" "$PWD/modules/.bin" tool "*" > /dev/null 2>&1 || return 1
+    [[ ! -e modules/.bin && -f modules/.include/tool ]]
+}
+
+unittest::case::registry-info-with-download-url() {
+    makeToolRegistry "" ""
+    bpmTest::write registry/packages/tool.ini "[tool]
+downloadUrl=file://$PWD/registry/tool-1.2.0.tar.gz
+include=lib/tool.sh"
+    bpm::installPackage "$PWD/modules" "$PWD/modules/.bin" tool "*" > /dev/null || return 1
+    [[ "$(tail -n +3 modules/tool/bpm.ini)" == $'[package]\nname=tool\ninclude=lib/tool.sh' ]]
+}
+
+unittest::case::registry-info-is-for-dependencies-too() {
+    makeToolRegistry "include=lib/tool.sh" $'[install]\ntool=bin/run.sh'
+    makePackage source $'[package]\nname=sample\n[dependencies]\ntool=*'
+    bpm::installPackage "$PWD/modules" "$PWD/modules/.bin" sample "$PWD/source" > /dev/null 2>&1 || return 1
+    [[ -x modules/.bin/tool && -f modules/.include/tool ]]
+}
+
+unittest::case::registry-without-info-warns() {
+    local output
+
+    makeToolRegistry "" ""
+    output=$(bpm::installPackage "$PWD/modules" "$PWD/modules/.bin" tool "*" 2>&1) || return 1
+    [[ "$output" == *"tool has no bpm.ini"* ]] || return 1
+    [[ -f modules/tool/lib/tool.sh && ! -e modules/tool/bpm.ini && ! -e modules/.bin ]]
+}
+
+unittest::case::registry-info-loses-to-the-packages-bpm-ini() {
+    bpmTest::write build/tool-1.2.0/bpm.ini $'[package]\nname=tool\nversion=9.0.0\n[install]\nown=bin/run.sh'
+    makeToolRegistry "include=lib/tool.sh" $'[install]\ntool=bin/run.sh'
+    bpm::installPackage "$PWD/modules" "$PWD/modules/.bin" tool "*" > /dev/null 2>&1 || return 1
+    cmp build/tool-1.2.0/bpm.ini modules/tool/bpm.ini || return 1
+
+    # Nothing is mixed in.
+    [[ "$(ls modules/.bin)" == own && ! -e modules/.include/tool ]]
+}
+
+unittest::case::registry-info-is-not-written-through-a-link() {
+    mkdir -p build/tool-1.2.0
+    ln -s "$PWD/victim" build/tool-1.2.0/bpm.ini
+    makeToolRegistry "include=lib/tool.sh" $'[install]\ntool=bin/run.sh'
+    bpm::installPackage "$PWD/modules" "$PWD/modules/.bin" tool "*" > /dev/null 2>&1 || return 1
+    [[ ! -e victim && ! -e modules/.bin && ! -e modules/.include ]] || return 1
+
+    # A folder with that name is left alone too.
+    rm -r modules build/tool-1.2.0/bpm.ini
+    bpmTest::write build/tool-1.2.0/bpm.ini/file "keep"
+    makeToolRegistry "include=lib/tool.sh" ""
+    bpm::installPackage "$PWD/modules" "$PWD/modules/.bin" tool "*" > /dev/null 2>&1 || return 1
+    [[ "$(ls modules/tool/bpm.ini)" == file ]]
+}
+
+unittest::case::registry-info-can-not-leave-the-package() {
+    local file
+
+    echo "echo outside" > outside
+    mkdir -p build/tool-1.2.0
+    ln -s "$PWD" build/tool-1.2.0/folder
+    ln -s "$PWD/outside" build/tool-1.2.0/link
+
+    for file in ../../outside bin/../../../outside "$PWD/outside" folder/outside link; do
+        makeToolRegistry "include=$file" ""
+        toolFails "outside of the package" || return 1
+        makeToolRegistry "" $'[install]\ntool='"$file"
+        toolFails "outside of the package" || return 1
+    done
+
+    # The first program is fine, but is not kept.
+    makeToolRegistry "include=lib/tool.sh" $'[install]\ngood=bin/run.sh\ntool=../../outside'
+    toolFails "outside of the package"
+}
+
+unittest::case::registry-info-with-missing-files() {
+    makeToolRegistry "include=lib/moved.sh" ""
+    toolFails "wants to include lib/moved.sh but file does not exist" || return 1
+    makeToolRegistry "" $'[install]\ntool=bin/moved.sh'
+    toolFails "File does not exist" || return 1
+    makeToolRegistry "" $'[install]\ntool='
+    toolFails "File is empty for program: tool"
+}
+
+unittest::case::registry-info-with-unsafe-program-names() {
+    local name
+
+    # shellcheck disable=SC2016
+    for name in ../tool a/b .hidden -x 'a b' 'a$(touch pwned)'; do
+        makeToolRegistry "" $'[install]\n'"$name=bin/run.sh"
+        toolFails "Invalid program name in [install]" || return 1
+    done
+
+    [[ ! -e pwned ]]
+}
+
+unittest::case::registry-info-does-not-replace-other-files() {
+    local output
+
+    makeToolRegistry "" $'[install]\ntool=bin/run.sh'
+    bpmTest::write modules/.bin/tool "mine"
+    output=$(bpm::installPackage "$PWD/modules" "$PWD/modules/.bin" tool "*" 2>&1) && return 1
+    [[ "$output" == *"Refusing to replace a file that bpm did not create"* ]] || return 1
+    [[ "$(cat modules/.bin/tool)" == mine && ! -e modules/tool ]]
+}
+
+unittest::case::registry-info-for-a-package-named-install() {
+    # [install] is this package's description, not a list of programs.
+    makeToolRegistry "" ""
+    bpmTest::write registry/packages/install.ini "[install]
+type=library
+include=lib/tool.sh
+[versions]
+1.2.0=file://$PWD/registry/tool-1.2.0.tar.gz"
+    bpm::installPackage "$PWD/modules" "$PWD/modules/.bin" install "*" > /dev/null || return 1
+    [[ -f modules/.include/install && ! -e modules/.bin ]]
+}
+
 unittest::case::registry-missing-archive-is-an-error() {
     local output
 

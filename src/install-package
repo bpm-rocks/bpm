@@ -34,8 +34,10 @@
 #
 # * When the `[package]` section has `bpm=RANGE` and this bpm's version is
 #   not in that range, the package is removed again and this fails.
-# * A package without `bpm.ini` is installed with a warning: it has no
-#   include file, so `bpm::include` can not load it.
+# * A package without `bpm.ini` gets one when the registry's file for it has
+#   the information (see `bpm::writeRegistryIni`). Otherwise it is installed
+#   with a warning: it has no include file, so `bpm::include` can not load
+#   it, and no programs.
 #
 # When the package is already installed it is not changed. If the version
 # specifier is a range, or a GitHub repository with a range

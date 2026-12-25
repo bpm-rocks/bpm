@@ -52,7 +52,7 @@ if [[ -n "${BPM_LOADED-}" ]] && sourced::isSourced 2> /dev/null; then
     return 0
 fi
 
-BPM_VERSION="2.3.0"
+BPM_VERSION="2.4.0"
 BPM_BUILD_DATE=""
 BPM_GLOBAL_PATH=/usr/lib/bpm-modules
 
@@ -3898,6 +3898,8 @@ bpm::bundleCheckGithub() {
 # $4 - Version specifier from the `bpm.ini` that needs the package.
 # $5 - The URL in the header. Empty when there is none.
 # $6 - The version in the header. Empty when there is none.
+# $7 - Target variable for the INI prefix of the package's parsed registry
+#      file. Only set for a package from the registry.
 #
 # * Version range: the version must be in the range, and the URL must be the
 #   registry's URL for that version. The registry is only asked about this
@@ -4006,6 +4008,8 @@ bpm::bundleCheckSource() {
 
         return 1
     fi
+
+    local "$7" && assign::value "$7" "$sourcePrefix"
 }
 
 
@@ -5016,6 +5020,9 @@ bpm::bundleResolve() {
 # another package needs a different version, `bpm install` only warns, so
 # that is not an error here.
 #
+# A package without `bpm.ini` gets the one that `bpm install` makes from the
+# registry, see `bpm::writeRegistryIni`.
+#
 # For packages from a folder or a local archive the installed one is used,
 # with a link.
 #
@@ -5023,7 +5030,7 @@ bpm::bundleResolve() {
 # The header* arrays are the caller's.
 # shellcheck disable=SC2154
 bpm::bundleRestore() {
-    local restoreDep restoreDeps restoreIndex restoreIniPrefix restoreSpec restoreUrl restoreVersion
+    local restoreDep restoreDeps restoreIndex restoreIniPrefix restoreRegistry restoreSpec restoreUrl restoreVersion
 
     bpm::bundleDependencies restoreDeps "$3" || return 1
     [[ "${#restoreDeps[@]}" -gt 0 ]] || return 0
@@ -5052,7 +5059,8 @@ bpm::bundleRestore() {
         ini::get restoreSpec "$restoreIniPrefix" dependencies "$restoreDep"
         restoreUrl=${headerUrls[restoreIndex]}
         restoreVersion=${headerVersions[restoreIndex]}
-        bpm::bundleCheckSource "$bundleCheckFile" "${4:-bpm.ini}" "$restoreDep" "$restoreSpec" "$restoreUrl" "$restoreVersion" || return 1
+        restoreRegistry=""
+        bpm::bundleCheckSource "$bundleCheckFile" "${4:-bpm.ini}" "$restoreDep" "$restoreSpec" "$restoreUrl" "$restoreVersion" restoreRegistry || return 1
 
         if [[ -e "$1/$restoreDep" ]]; then
             continue
@@ -5060,6 +5068,10 @@ bpm::bundleRestore() {
 
         if [[ -n "$restoreUrl" ]]; then
             bpm::bundleFetch "$1/$restoreDep" "$restoreDep $restoreVersion" "$restoreUrl" "${headerShas[restoreIndex]}" || return 1
+
+            if [[ -n "$restoreRegistry" ]]; then
+                bpm::writeRegistryIni "$1/$restoreDep" "$restoreDep" "$restoreVersion" "$restoreRegistry" || return 1
+            fi
         elif [[ -d "$2/$restoreDep" ]]; then
             log::debug "Using the installed $restoreDep"
             ln -s "$2/$restoreDep" "$1/$restoreDep" || return 1
@@ -5654,6 +5666,10 @@ bpm::downloadPackageFromHttp() {
 # Without one, the `downloadUrl` in the `[NAME]` section is installed for
 # any range, with a warning when the range is not `*`.
 #
+# When the archive has no `bpm.ini`, one is made from the `include` key and
+# the `[install]` section of the registry's file. See
+# `bpm::writeRegistryIni`.
+#
 # Records where the package came from, and the version that was picked,
 # with bpm::writeSourceRecord.
 #
@@ -5731,6 +5747,7 @@ bpm::downloadPackageFromRegistry() {
 
     rm "$dest/.bpm-archive" || return 1
     bpm::fixPackageNesting "$dest" || return 1
+    bpm::writeRegistryIni "$dest" "$2" "$best" "$definitionPrefix" || return 1
     bpm::writeSourceRecord "$dest" "$3" "$url" "$checksum" "$best"
 }
 
@@ -6238,8 +6255,10 @@ bpm::install() {
 #
 # * When the `[package]` section has `bpm=RANGE` and this bpm's version is
 #   not in that range, the package is removed again and this fails.
-# * A package without `bpm.ini` is installed with a warning: it has no
-#   include file, so `bpm::include` can not load it.
+# * A package without `bpm.ini` gets one when the registry's file for it has
+#   the information (see `bpm::writeRegistryIni`). Otherwise it is installed
+#   with a warning: it has no include file, so `bpm::include` can not load
+#   it, and no programs.
 #
 # When the package is already installed it is not changed. If the version
 # specifier is a range, or a GitHub repository with a range
@@ -7037,6 +7056,74 @@ bpm::version() {
     for var in BASH_VERSION BPM_BUILD_DATE BPM_VERSION; do
         printf "%s=%q\n" "$var" "${!var}"
     done
+}
+
+
+# Writes a `bpm.ini` for a package that has none, from the package's file in
+# the registry. Everything that reads an installed package later
+# (`bpm::include`, `bpm bundle` and so on) then works as for other packages.
+#
+# $1 - Package folder.
+# $2 - Package name.
+# $3 - Version picked from the registry, may be empty.
+# $4 - INI prefix of the parsed registry file.
+#
+# The registry file may have these, with the same meaning as in `bpm.ini`:
+#
+# * `include=FILE` in its `[NAME]` section, `include` in `[package]`.
+# * An `[install]` section with `NAME=FILE` lines.
+#
+# Nothing is written when it has neither, or when the package has its own
+# `bpm.ini`, which always wins as a whole. That is also so when `bpm.ini` is a
+# folder or a broken symbolic link, so this never writes through a link.
+#
+# The values are not checked here. `bpm::linkIncludeFile`,
+# `bpm::linkPrograms` and `bpm::bundleLibrary` check what is in the file, as
+# they do for a package's own `bpm.ini`.
+#
+# Returns true (0) on success, 1 if the file can not be written.
+bpm::writeRegistryIni() {
+    local file include program programs
+
+    if [[ -e "$1/bpm.ini" || -L "$1/bpm.ini" ]]; then
+        return 0
+    fi
+
+    ini::getLast include "$4" "$2" include
+    programs=()
+
+    # For a package that is named "install", the section describes it.
+    if [[ "$2" != install ]]; then
+        ini::get programs "$4" install
+    fi
+
+    if [[ -z "$include" && "${#programs[@]}" -eq 0 ]]; then
+        return 0
+    fi
+
+    log::debug "$2 has no bpm.ini. Writing one from the registry's information."
+
+    {
+        echo "# Written by bpm install from packages/$2.ini in the registry, because this"
+        echo "# package has no bpm.ini."
+        echo "[package]"
+        echo "name=$2"
+        [[ -z "$3" ]] || printf 'version=%s\n' "$3"
+        [[ -z "$include" ]] || printf 'include=%s\n' "$include"
+
+        if [[ "${#programs[@]}" -gt 0 ]]; then
+            echo ""
+            echo "[install]"
+
+            for program in "${programs[@]}"; do
+                ini::getLast file "$4" install "$program"
+
+                # Names come back in uppercase. Commands are in lowercase.
+                string::toLower program "$program"
+                printf '%s=%s\n' "$program" "$file"
+            done
+        fi
+    } > "$1/bpm.ini"
 }
 
 

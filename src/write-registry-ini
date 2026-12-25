@@ -1,0 +1,67 @@
+#!/usr/bin/env bash
+# Writes a `bpm.ini` for a package that has none, from the package's file in
+# the registry. Everything that reads an installed package later
+# (`bpm::include`, `bpm bundle` and so on) then works as for other packages.
+#
+# $1 - Package folder.
+# $2 - Package name.
+# $3 - Version picked from the registry, may be empty.
+# $4 - INI prefix of the parsed registry file.
+#
+# The registry file may have these, with the same meaning as in `bpm.ini`:
+#
+# * `include=FILE` in its `[NAME]` section, `include` in `[package]`.
+# * An `[install]` section with `NAME=FILE` lines.
+#
+# Nothing is written when it has neither, or when the package has its own
+# `bpm.ini`, which always wins as a whole. That is also so when `bpm.ini` is a
+# folder or a broken symbolic link, so this never writes through a link.
+#
+# The values are not checked here. `bpm::linkIncludeFile`,
+# `bpm::linkPrograms` and `bpm::bundleLibrary` check what is in the file, as
+# they do for a package's own `bpm.ini`.
+#
+# Returns true (0) on success, 1 if the file can not be written.
+bpm::writeRegistryIni() {
+    local file include program programs
+
+    if [[ -e "$1/bpm.ini" || -L "$1/bpm.ini" ]]; then
+        return 0
+    fi
+
+    ini::getLast include "$4" "$2" include
+    programs=()
+
+    # For a package that is named "install", the section describes it.
+    if [[ "$2" != install ]]; then
+        ini::get programs "$4" install
+    fi
+
+    if [[ -z "$include" && "${#programs[@]}" -eq 0 ]]; then
+        return 0
+    fi
+
+    log::debug "$2 has no bpm.ini. Writing one from the registry's information."
+
+    {
+        echo "# Written by bpm install from packages/$2.ini in the registry, because this"
+        echo "# package has no bpm.ini."
+        echo "[package]"
+        echo "name=$2"
+        [[ -z "$3" ]] || printf 'version=%s\n' "$3"
+        [[ -z "$include" ]] || printf 'include=%s\n' "$include"
+
+        if [[ "${#programs[@]}" -gt 0 ]]; then
+            echo ""
+            echo "[install]"
+
+            for program in "${programs[@]}"; do
+                ini::getLast file "$4" install "$program"
+
+                # Names come back in uppercase. Commands are in lowercase.
+                string::toLower program "$program"
+                printf '%s=%s\n' "$program" "$file"
+            done
+        fi
+    } > "$1/bpm.ini"
+}

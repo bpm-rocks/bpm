@@ -14,6 +14,10 @@
 # Without one, the `downloadUrl` in the `[NAME]` section is installed for
 # any range, with a warning when the range is not `*`.
 #
+# When the archive has no `bpm.ini`, one is made from the `include` key and
+# the `[install]` section of the registry's file. See
+# `bpm::writeRegistryIni`.
+#
 # Records where the package came from, and the version that was picked,
 # with bpm::writeSourceRecord.
 #
@@ -91,5 +95,6 @@ bpm::downloadPackageFromRegistry() {
 
     rm "$dest/.bpm-archive" || return 1
     bpm::fixPackageNesting "$dest" || return 1
+    bpm::writeRegistryIni "$dest" "$2" "$best" "$definitionPrefix" || return 1
     bpm::writeSourceRecord "$dest" "$3" "$url" "$checksum" "$best"
 }
