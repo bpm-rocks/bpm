@@ -442,6 +442,21 @@ unittest::case::check-package-with-registry-info() {
     checkFails "Library plain wants to include other.sh but file does not exist"
 }
 
+unittest::case::check-registry-info-forged-version() {
+    bundleWithoutIni || return 1
+
+    # Without [versions], bpm install does not know the version.
+    bpmTest::write "$TEST_TMP/registry/packages/plain.ini" "[plain]
+include=lib.sh
+downloadUrl=file://$TEST_TMP/registry/plain-1.0.0.tar.gz"
+    bpm bundle --update -o out script > /dev/null 2>&1 || return 1
+    grep -q '^#   plain (no version)$' out || return 1
+    bpm bundle --check -o out script || return 1
+    edit 's/plain (no version)/plain 1.9.9/'
+    [[ "$(grep -c 'plain 1.9.9' out)" == 2 ]] || return 1
+    checkFails "out is out of date or was changed" "+#   plain (no version)"
+}
+
 unittest::case::check-registry-info-can-not-leave-the-package() {
     bundleWithoutIni || return 1
     sed 's,lib.sh,../../../secret,' "$TEST_TMP/registry/packages/plain.ini" > ini

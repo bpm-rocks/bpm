@@ -3900,6 +3900,9 @@ bpm::bundleCheckGithub() {
 # $6 - The version in the header. Empty when there is none.
 # $7 - Target variable for the INI prefix of the package's parsed registry
 #      file. Only set for a package from the registry.
+# $8 - Target variable for the version in the registry, as `bpm install`
+#      picks it. Set with $7. Empty when the registry lists no versions: then
+#      nothing vouches for the version in the header.
 #
 # * Version range: the version must be in the range, and the URL must be the
 #   registry's URL for that version. The registry is only asked about this
@@ -3913,7 +3916,7 @@ bpm::bundleCheckGithub() {
 bpm::bundleCheckSource() {
     # github* are set by bpm::parseGithubSpec for bpm::bundleCheckGithub.
     # shellcheck disable=SC2034
-    local githubRef githubRepo githubUser sourceData sourcePrefix sourceSpec sourceStatus sourceUrl sourceVersions
+    local githubRef githubRepo githubUser sourceData sourcePrefix sourceSpec sourceStatus sourceUrl sourceVersion sourceVersions
 
     bpm::publicUrl sourceSpec "$4"
     sourceSpec=${sourceSpec//[![:print:]]/?}
@@ -3988,11 +3991,15 @@ bpm::bundleCheckSource() {
     ini::parse "$sourcePrefix" "$sourceData"
     ini::get sourceVersions "$sourcePrefix" versions
     sourceUrl=""
+    sourceVersion=""
 
     if [[ "${#sourceVersions[@]}" -eq 0 ]]; then
         ini::get sourceUrl "$sourcePrefix" "$3" downloadUrl
     elif [[ -n "$6" ]]; then
         ini::get sourceUrl "$sourcePrefix" versions "$6"
+
+        # Keys are listed in uppercase, which matters for prereleases.
+        string::toUpper sourceVersion "$6"
     fi
 
     if [[ -z "$sourceUrl" ]]; then
@@ -4010,6 +4017,7 @@ bpm::bundleCheckSource() {
     fi
 
     local "$7" && assign::value "$7" "$sourcePrefix"
+    local "$8" && assign::value "$8" "$sourceVersion"
 }
 
 
@@ -5030,7 +5038,7 @@ bpm::bundleResolve() {
 # The header* arrays are the caller's.
 # shellcheck disable=SC2154
 bpm::bundleRestore() {
-    local restoreDep restoreDeps restoreIndex restoreIniPrefix restoreRegistry restoreSpec restoreUrl restoreVersion
+    local restoreDep restoreDeps restoreIndex restoreIniPrefix restoreRegistry restoreRegistryVersion restoreSpec restoreUrl restoreVersion
 
     bpm::bundleDependencies restoreDeps "$3" || return 1
     [[ "${#restoreDeps[@]}" -gt 0 ]] || return 0
@@ -5060,7 +5068,8 @@ bpm::bundleRestore() {
         restoreUrl=${headerUrls[restoreIndex]}
         restoreVersion=${headerVersions[restoreIndex]}
         restoreRegistry=""
-        bpm::bundleCheckSource "$bundleCheckFile" "${4:-bpm.ini}" "$restoreDep" "$restoreSpec" "$restoreUrl" "$restoreVersion" restoreRegistry || return 1
+        restoreRegistryVersion=""
+        bpm::bundleCheckSource "$bundleCheckFile" "${4:-bpm.ini}" "$restoreDep" "$restoreSpec" "$restoreUrl" "$restoreVersion" restoreRegistry restoreRegistryVersion || return 1
 
         if [[ -e "$1/$restoreDep" ]]; then
             continue
@@ -5069,8 +5078,9 @@ bpm::bundleRestore() {
         if [[ -n "$restoreUrl" ]]; then
             bpm::bundleFetch "$1/$restoreDep" "$restoreDep $restoreVersion" "$restoreUrl" "${headerShas[restoreIndex]}" || return 1
 
+            # Not the version in the header, which would then confirm itself.
             if [[ -n "$restoreRegistry" ]]; then
-                bpm::writeRegistryIni "$1/$restoreDep" "$restoreDep" "$restoreVersion" "$restoreRegistry" || return 1
+                bpm::writeRegistryIni "$1/$restoreDep" "$restoreDep" "$restoreRegistryVersion" "$restoreRegistry" || return 1
             fi
         elif [[ -d "$2/$restoreDep" ]]; then
             log::debug "Using the installed $restoreDep"

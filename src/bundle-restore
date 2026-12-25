@@ -29,7 +29,7 @@
 # The header* arrays are the caller's.
 # shellcheck disable=SC2154
 bpm::bundleRestore() {
-    local restoreDep restoreDeps restoreIndex restoreIniPrefix restoreRegistry restoreSpec restoreUrl restoreVersion
+    local restoreDep restoreDeps restoreIndex restoreIniPrefix restoreRegistry restoreRegistryVersion restoreSpec restoreUrl restoreVersion
 
     bpm::bundleDependencies restoreDeps "$3" || return 1
     [[ "${#restoreDeps[@]}" -gt 0 ]] || return 0
@@ -59,7 +59,8 @@ bpm::bundleRestore() {
         restoreUrl=${headerUrls[restoreIndex]}
         restoreVersion=${headerVersions[restoreIndex]}
         restoreRegistry=""
-        bpm::bundleCheckSource "$bundleCheckFile" "${4:-bpm.ini}" "$restoreDep" "$restoreSpec" "$restoreUrl" "$restoreVersion" restoreRegistry || return 1
+        restoreRegistryVersion=""
+        bpm::bundleCheckSource "$bundleCheckFile" "${4:-bpm.ini}" "$restoreDep" "$restoreSpec" "$restoreUrl" "$restoreVersion" restoreRegistry restoreRegistryVersion || return 1
 
         if [[ -e "$1/$restoreDep" ]]; then
             continue
@@ -68,8 +69,9 @@ bpm::bundleRestore() {
         if [[ -n "$restoreUrl" ]]; then
             bpm::bundleFetch "$1/$restoreDep" "$restoreDep $restoreVersion" "$restoreUrl" "${headerShas[restoreIndex]}" || return 1
 
+            # Not the version in the header, which would then confirm itself.
             if [[ -n "$restoreRegistry" ]]; then
-                bpm::writeRegistryIni "$1/$restoreDep" "$restoreDep" "$restoreVersion" "$restoreRegistry" || return 1
+                bpm::writeRegistryIni "$1/$restoreDep" "$restoreDep" "$restoreRegistryVersion" "$restoreRegistry" || return 1
             fi
         elif [[ -d "$2/$restoreDep" ]]; then
             log::debug "Using the installed $restoreDep"

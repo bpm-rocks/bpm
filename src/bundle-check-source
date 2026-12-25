@@ -11,6 +11,9 @@
 # $6 - The version in the header. Empty when there is none.
 # $7 - Target variable for the INI prefix of the package's parsed registry
 #      file. Only set for a package from the registry.
+# $8 - Target variable for the version in the registry, as `bpm install`
+#      picks it. Set with $7. Empty when the registry lists no versions: then
+#      nothing vouches for the version in the header.
 #
 # * Version range: the version must be in the range, and the URL must be the
 #   registry's URL for that version. The registry is only asked about this
@@ -24,7 +27,7 @@
 bpm::bundleCheckSource() {
     # github* are set by bpm::parseGithubSpec for bpm::bundleCheckGithub.
     # shellcheck disable=SC2034
-    local githubRef githubRepo githubUser sourceData sourcePrefix sourceSpec sourceStatus sourceUrl sourceVersions
+    local githubRef githubRepo githubUser sourceData sourcePrefix sourceSpec sourceStatus sourceUrl sourceVersion sourceVersions
 
     bpm::publicUrl sourceSpec "$4"
     sourceSpec=${sourceSpec//[![:print:]]/?}
@@ -99,11 +102,15 @@ bpm::bundleCheckSource() {
     ini::parse "$sourcePrefix" "$sourceData"
     ini::get sourceVersions "$sourcePrefix" versions
     sourceUrl=""
+    sourceVersion=""
 
     if [[ "${#sourceVersions[@]}" -eq 0 ]]; then
         ini::get sourceUrl "$sourcePrefix" "$3" downloadUrl
     elif [[ -n "$6" ]]; then
         ini::get sourceUrl "$sourcePrefix" versions "$6"
+
+        # Keys are listed in uppercase, which matters for prereleases.
+        string::toUpper sourceVersion "$6"
     fi
 
     if [[ -z "$sourceUrl" ]]; then
@@ -121,4 +128,5 @@ bpm::bundleCheckSource() {
     fi
 
     local "$7" && assign::value "$7" "$sourcePrefix"
+    local "$8" && assign::value "$8" "$sourceVersion"
 }
