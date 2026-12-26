@@ -408,6 +408,30 @@ unittest::case::registry-picks-highest-version-in-range() {
     grep -q '^version=2.0.0$' modules/sample/bpm.ini
 }
 
+# Prereleases can be installed by a range. Prerelease identifiers are case
+# sensitive (Semantic Versioning 2.0.0, section 11), so the [versions] keys
+# must keep their case; before that fix the INI parser uppercased them, so
+# "1.0.0-rc.1" became "1.0.0-RC.1" and a range like "^1.0.0-rc.1" matched
+# nothing.
+unittest::case::registry-installs-a-prerelease-by-range() {
+    local value
+
+    makeRegistry $'[versions]\n1.0.0-rc.1=file://'"$PWD"$'/registry/sample-1.0.0-rc.1.tar.gz\n1.0.0-rc.2=file://'"$PWD"$'/registry/sample-1.0.0-rc.2.tar.gz' 1.0.0-rc.1 1.0.0-rc.2
+
+    # A range picks the highest matching prerelease, with its case kept.
+    bpm::installPackage "$PWD/modules" "$PWD/bin" sample "^1.0.0-rc.1" > /dev/null || return 1
+    grep -q '^version=1.0.0-rc.2$' modules/sample/bpm.ini || return 1
+    bpm::readSourceRecord value modules/sample version
+    [[ "$value" == 1.0.0-rc.2 ]] || return 1
+    rm -r modules
+
+    # An exact prerelease is found too.
+    bpm::installPackage "$PWD/modules" "$PWD/bin" sample "1.0.0-rc.1" > /dev/null || return 1
+    grep -q '^version=1.0.0-rc.1$' modules/sample/bpm.ini || return 1
+    bpm::readSourceRecord value modules/sample version
+    [[ "$value" == 1.0.0-rc.1 ]]
+}
+
 unittest::case::registry-no-version-in-range() {
     local output
 

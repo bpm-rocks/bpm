@@ -27,7 +27,7 @@
 # descriptor, if no version is in the range or if the archive can not be
 # expanded.
 bpm::downloadPackageFromRegistry() {
-    local best checksum definitionPrefix dest iniData iniUrl publicUrl url versions
+    local best checksum definitionPrefix dest iniData iniUrl publicUrl url versions versionsPrefix
 
     # Download INI from website
     log::debug "Loading package information from registry: $2"
@@ -44,7 +44,16 @@ bpm::downloadPackageFromRegistry() {
     # Parse INI, get download URL to .tar.gz
     ini::prefix definitionPrefix
     ini::parse "$definitionPrefix" "$iniData"
-    ini::get versions "$definitionPrefix" versions
+
+    # A version can have a prerelease, such as 1.0.0-rc.1, and prerelease
+    # identifiers are case sensitive (Semantic Versioning 2.0.0, section 11),
+    # so 1.0.0-rc.1 is not 1.0.0-RC.1. Read the [versions] keys with their
+    # case kept so a range like ^1.0.0-rc.1 matches. definitionPrefix stays
+    # case insensitive for the rest of the file (downloadUrl, [install],
+    # include), which bpm::writeRegistryIni reads.
+    ini::prefix versionsPrefix
+    ini::parse --keep-case "$versionsPrefix" "$iniData"
+    ini::get versions "$versionsPrefix" versions
     best=""
 
     if [[ "${#versions[@]}" -gt 0 ]]; then
@@ -57,7 +66,7 @@ bpm::downloadPackageFromRegistry() {
         fi
 
         log::debug "Version $best matches $3"
-        ini::get url "$definitionPrefix" versions "$best"
+        ini::get url "$versionsPrefix" versions "$best"
     else
         ini::get url "$definitionPrefix" "$2" downloadUrl
 

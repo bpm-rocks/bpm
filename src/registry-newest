@@ -14,7 +14,11 @@ bpm::registryNewest() {
 
     if [[ -n "$newestData" ]]; then
         ini::prefix newestPrefix
-        ini::parse "$newestPrefix" "$newestData"
+
+        # Prerelease identifiers are case sensitive (Semantic Versioning
+        # 2.0.0, section 11), so keep the case of the [versions] keys. This
+        # prefix is only used to read that section.
+        ini::parse --keep-case "$newestPrefix" "$newestData"
         ini::get newestVersions "$newestPrefix" versions
         bpm::highestVersion newestResult "*" ${newestVersions[@]+"${newestVersions[@]}"}
         bpm::isVersion "$newestResult" || newestResult=""

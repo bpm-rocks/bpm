@@ -401,6 +401,19 @@ unittest::case::check-version-not-in-registry() {
     checkFails "out has b 1.0.0, which is not a version in the registry"
 }
 
+# Prerelease identifiers are case sensitive (Semantic Versioning 2.0.0,
+# section 11), so the registry's [versions] key keeps its case and the
+# version handed to bpm::writeRegistryIni keeps it too, instead of being
+# uppercased to 1.0.0-RC.1.
+unittest::case::check-keeps-a-prerelease-version-case() {
+    local version
+
+    makeRelease p 1.0.0-rc.1
+    version=""
+    bpm::bundleCheckSource out bpm.ini p "^1.0.0-rc.1" "file://$TEST_TMP/registry/p-1.0.0-rc.1.tar.gz" 1.0.0-rc.1 prefixOut version || return 1
+    [[ "$version" == 1.0.0-rc.1 ]]
+}
+
 unittest::case::check-registry-not-reachable() {
     mv "$TEST_TMP/registry/packages" "$TEST_TMP/no-registry"
     checkFails "a is not in the registry, or the registry could not be reached"

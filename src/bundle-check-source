@@ -27,7 +27,7 @@
 bpm::bundleCheckSource() {
     # github* are set by bpm::parseGithubSpec for bpm::bundleCheckGithub.
     # shellcheck disable=SC2034
-    local githubRef githubRepo githubUser sourceData sourcePrefix sourceSpec sourceStatus sourceUrl sourceVersion sourceVersions
+    local githubRef githubRepo githubUser sourceData sourcePrefix sourceSpec sourceStatus sourceUrl sourceVersion sourceVersions versionsPrefix
 
     bpm::publicUrl sourceSpec "$4"
     sourceSpec=${sourceSpec//[![:print:]]/?}
@@ -100,17 +100,26 @@ bpm::bundleCheckSource() {
 
     ini::prefix sourcePrefix
     ini::parse "$sourcePrefix" "$sourceData"
-    ini::get sourceVersions "$sourcePrefix" versions
+
+    # Prerelease version identifiers are case sensitive (Semantic Versioning
+    # 2.0.0, section 11), so read the [versions] keys with their case kept.
+    # sourcePrefix stays case insensitive for the rest of the file (the
+    # package's downloadUrl, [install], include) and is what is returned for
+    # bpm::writeRegistryIni to read.
+    ini::prefix versionsPrefix
+    ini::parse --keep-case "$versionsPrefix" "$sourceData"
+    ini::get sourceVersions "$versionsPrefix" versions
     sourceUrl=""
     sourceVersion=""
 
     if [[ "${#sourceVersions[@]}" -eq 0 ]]; then
         ini::get sourceUrl "$sourcePrefix" "$3" downloadUrl
     elif [[ -n "$6" ]]; then
-        ini::get sourceUrl "$sourcePrefix" versions "$6"
+        ini::get sourceUrl "$versionsPrefix" versions "$6"
 
-        # Keys are listed in uppercase, which matters for prereleases.
-        string::toUpper sourceVersion "$6"
+        # The version keeps the case written in the header, so a prerelease
+        # such as 1.0.0-rc.1 is recorded as written.
+        sourceVersion=$6
     fi
 
     if [[ -z "$sourceUrl" ]]; then

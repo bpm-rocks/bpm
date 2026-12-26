@@ -3916,7 +3916,7 @@ bpm::bundleCheckGithub() {
 bpm::bundleCheckSource() {
     # github* are set by bpm::parseGithubSpec for bpm::bundleCheckGithub.
     # shellcheck disable=SC2034
-    local githubRef githubRepo githubUser sourceData sourcePrefix sourceSpec sourceStatus sourceUrl sourceVersion sourceVersions
+    local githubRef githubRepo githubUser sourceData sourcePrefix sourceSpec sourceStatus sourceUrl sourceVersion sourceVersions versionsPrefix
 
     bpm::publicUrl sourceSpec "$4"
     sourceSpec=${sourceSpec//[![:print:]]/?}
@@ -3989,17 +3989,26 @@ bpm::bundleCheckSource() {
 
     ini::prefix sourcePrefix
     ini::parse "$sourcePrefix" "$sourceData"
-    ini::get sourceVersions "$sourcePrefix" versions
+
+    # Prerelease version identifiers are case sensitive (Semantic Versioning
+    # 2.0.0, section 11), so read the [versions] keys with their case kept.
+    # sourcePrefix stays case insensitive for the rest of the file (the
+    # package's downloadUrl, [install], include) and is what is returned for
+    # bpm::writeRegistryIni to read.
+    ini::prefix versionsPrefix
+    ini::parse --keep-case "$versionsPrefix" "$sourceData"
+    ini::get sourceVersions "$versionsPrefix" versions
     sourceUrl=""
     sourceVersion=""
 
     if [[ "${#sourceVersions[@]}" -eq 0 ]]; then
         ini::get sourceUrl "$sourcePrefix" "$3" downloadUrl
     elif [[ -n "$6" ]]; then
-        ini::get sourceUrl "$sourcePrefix" versions "$6"
+        ini::get sourceUrl "$versionsPrefix" versions "$6"
 
-        # Keys are listed in uppercase, which matters for prereleases.
-        string::toUpper sourceVersion "$6"
+        # The version keeps the case written in the header, so a prerelease
+        # such as 1.0.0-rc.1 is recorded as written.
+        sourceVersion=$6
     fi
 
     if [[ -z "$sourceUrl" ]]; then
@@ -5689,7 +5698,7 @@ bpm::downloadPackageFromHttp() {
 # descriptor, if no version is in the range or if the archive can not be
 # expanded.
 bpm::downloadPackageFromRegistry() {
-    local best checksum definitionPrefix dest iniData iniUrl publicUrl url versions
+    local best checksum definitionPrefix dest iniData iniUrl publicUrl url versions versionsPrefix
 
     # Download INI from website
     log::debug "Loading package information from registry: $2"
@@ -5706,7 +5715,16 @@ bpm::downloadPackageFromRegistry() {
     # Parse INI, get download URL to .tar.gz
     ini::prefix definitionPrefix
     ini::parse "$definitionPrefix" "$iniData"
-    ini::get versions "$definitionPrefix" versions
+
+    # A version can have a prerelease, such as 1.0.0-rc.1, and prerelease
+    # identifiers are case sensitive (Semantic Versioning 2.0.0, section 11),
+    # so 1.0.0-rc.1 is not 1.0.0-RC.1. Read the [versions] keys with their
+    # case kept so a range like ^1.0.0-rc.1 matches. definitionPrefix stays
+    # case insensitive for the rest of the file (downloadUrl, [install],
+    # include), which bpm::writeRegistryIni reads.
+    ini::prefix versionsPrefix
+    ini::parse --keep-case "$versionsPrefix" "$iniData"
+    ini::get versions "$versionsPrefix" versions
     best=""
 
     if [[ "${#versions[@]}" -gt 0 ]]; then
@@ -5719,7 +5737,7 @@ bpm::downloadPackageFromRegistry() {
         fi
 
         log::debug "Version $best matches $3"
-        ini::get url "$definitionPrefix" versions "$best"
+        ini::get url "$versionsPrefix" versions "$best"
     else
         ini::get url "$definitionPrefix" "$2" downloadUrl
 
@@ -6887,7 +6905,11 @@ bpm::registryNewest() {
 
     if [[ -n "$newestData" ]]; then
         ini::prefix newestPrefix
-        ini::parse "$newestPrefix" "$newestData"
+
+        # Prerelease identifiers are case sensitive (Semantic Versioning
+        # 2.0.0, section 11), so keep the case of the [versions] keys. This
+        # prefix is only used to read that section.
+        ini::parse --keep-case "$newestPrefix" "$newestData"
         ini::get newestVersions "$newestPrefix" versions
         bpm::highestVersion newestResult "*" ${newestVersions[@]+"${newestVersions[@]}"}
         bpm::isVersion "$newestResult" || newestResult=""
